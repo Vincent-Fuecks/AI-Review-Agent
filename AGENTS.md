@@ -86,6 +86,29 @@ Data flow: repo path → validation → config → LLM client → AgentLoop
 (system prompt + tools) → model tool calls → tool results returned to model →
 final JSON → `ReviewParser` validation → `results/review-<timestamp>.json`.
 
+### US-002 — context-minimal chunked review
+
+`Main` also provides the phase commands `aggregate` / `review` / `merge` / `run`
+with `--mode java|webtests` (see `US/002.md`). Every phase starts with a fresh
+context; the review model gets no tools and no skills — the whole task is part
+of the initial prompt.
+
+- **`chunked/Mode`** — JAVA (`*.java`) or WEBTESTS (`*WebTest.java`).
+- **`chunked/Aggregator`** — collects matching files in discovery order.
+- **`chunked/TokenEstimator`** — token estimate: `ceil(chars / 4)`.
+- **`chunked/Chunker`** — bundles files into chunks that fit
+  `REVIEW_CONTEXT_BUDGET_TOKENS` (default 8000). Files are never split; files
+  that don't fit even into an empty chunk are skipped and reported as HIGH
+  findings in the merged result.
+- **`chunked/ChunkedPrompt`** — system prompt + `docs/JAVA.md` / `docs/WEBTESTS.md`
+  + chunk files. No AGENTS.md, no tool definitions.
+- **`chunked/ChunkReviewRunner`** — one single LLM call per chunk.
+- **`chunked/Merger`** — exact dedup (file+line+title), severity sort, skipped
+  files as HIGH findings, `chunk_errors` collection.
+- **`chunked/ChunkedReviewPipeline`** — disk-based phase orchestration:
+  `results/<mode>/aggregation.json`, `chunks/plan.json`, `chunks/chunk-NNN.json`,
+  `merged.json`.
+
 ## Conventions
 
 - **Java 17 only.** No Spring Boot, no extra HTTP/JSON libraries beyond Jackson.
@@ -110,7 +133,7 @@ final JSON → `ReviewParser` validation → `results/review-<timestamp>.json`.
 - `AgentLoopTest` uses a scripted `LlmClient` to verify tool execution, final
   answer parsing, invalid JSON handling, unknown tools, and the iteration limit.
 - `GitDiffToolTest` creates a real temporary git repository.
-- Run `./gradlew test` before finalizing any change (currently 52 tests).
+- Run `./gradlew test` before finalizing any change (currently 76 tests).
 - End-to-end agentic flow: use `LLM_PROVIDER=deepseek` — the local dummy model
   `qwen3:1.7b-q4_K_M` does not emit tool calls and is only suitable for
   plumbing checks.
@@ -120,7 +143,12 @@ final JSON → `ReviewParser` validation → `results/review-<timestamp>.json`.
 - `reasonix.toml` (schema v3) configures the coding agent: DeepSeek + Ollama
   providers, sandbox `workspace_root` pinned to this project, and the skill
   root `agent/skills`.
-- Agent Skill `001_US_check` is installed at `.agents/skills/001_US_check/SKILL.md`
-  (pre-implementation US review).
-- `results/` is git-ignored; result files are generated artifacts.
+- Agent Skills:
+  - `001_US_check` — pre-implementation US review (`.agents/skills/001_US_check/SKILL.md`)
+  - `review-java` — US-002 pipeline, JAVA mode (`.agents/skills/review-java/SKILL.md`)
+  - `review-java-webtests` — US-002 pipeline, WEBTESTS mode (`.agents/skills/review-java-webtests/SKILL.md`)
+- US-002 review knowledge lives in `docs/JAVA.md` and `docs/WEBTESTS.md`; these
+  files are injected into every chunk prompt and must stay English.
+- `results/` is git-ignored; result files are generated artifacts. US-002
+  writes `results/java/` and `results/webtests/`.
 - The review target repository for tests is `/home/vincent/Desktop/Repository/KI-Review`.

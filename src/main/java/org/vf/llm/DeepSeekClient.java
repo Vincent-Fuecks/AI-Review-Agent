@@ -27,12 +27,18 @@ public final class DeepSeekClient implements LlmClient {
     private final String baseUrl;
     private final String model;
     private final String apiKey;
+    private final double temperature;
     private final HttpClient http;
 
     public DeepSeekClient(String baseUrl, String model, String apiKey) {
+        this(baseUrl, model, apiKey, 0.0);
+    }
+
+    public DeepSeekClient(String baseUrl, String model, String apiKey, double temperature) {
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.model = model;
         this.apiKey = apiKey;
+        this.temperature = temperature;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
@@ -89,7 +95,7 @@ public final class DeepSeekClient implements LlmClient {
                 function.set("parameters", tool.parametersSchema());
             }
         }
-        body.put("temperature", 0);
+        body.put("temperature", temperature);
 
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/chat/completions"))
                 .timeout(Duration.ofMinutes(10))

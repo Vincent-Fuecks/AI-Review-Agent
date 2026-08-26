@@ -92,4 +92,27 @@ class ConfigTest {
         assertThrows(ConfigException.class,
                 () -> new Config(Map.of("LLM_PROVIDER", "claude", "OLLAMA_MODEL", "m")));
     }
+
+    @Test
+    void reviewBudgetDefaultsAreApplied() {
+        Config config = new Config(Map.of("OLLAMA_MODEL", "m"));
+        assertEquals(8000, config.reviewContextBudgetTokens());
+        assertEquals(0.8, config.reviewTemperature(), 0.0001);
+    }
+
+    @Test
+    void reviewBudgetCanBeOverridden() {
+        Config config = new Config(Map.of(
+                "OLLAMA_MODEL", "m",
+                "REVIEW_CONTEXT_BUDGET_TOKENS", "2000",
+                "REVIEW_TEMPERATURE", "0.3"));
+        assertEquals(2000, config.reviewContextBudgetTokens());
+        assertEquals(0.3, config.reviewTemperature(), 0.0001);
+    }
+
+    @Test
+    void invalidTemperatureThrows() {
+        assertThrows(ConfigException.class,
+                () -> new Config(Map.of("OLLAMA_MODEL", "m", "REVIEW_TEMPERATURE", "abc")));
+    }
 }
