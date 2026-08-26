@@ -26,11 +26,17 @@ public final class OllamaClient implements LlmClient {
 
     private final String baseUrl;
     private final String model;
+    private final double temperature;
     private final HttpClient http;
 
     public OllamaClient(String baseUrl, String model) {
+        this(baseUrl, model, 0.0);
+    }
+
+    public OllamaClient(String baseUrl, String model, double temperature) {
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.model = model;
+        this.temperature = temperature;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
@@ -98,7 +104,7 @@ public final class OllamaClient implements LlmClient {
         }
 
         ObjectNode options = body.putObject("options");
-        options.put("temperature", 0);
+        options.put("temperature", temperature);
 
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/chat"))
                 .timeout(Duration.ofMinutes(10))

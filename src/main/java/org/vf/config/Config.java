@@ -15,6 +15,8 @@ import java.util.Map;
  *   <li>DEEPSEEK_MODEL - default deepseek-v4-pro</li>
  *   <li>MAX_AGENT_ITERATIONS - loop limit, default 10</li>
  *   <li>SEARCH_MAX_HITS - max search results, default 20</li>
+ *   <li>REVIEW_CONTEXT_BUDGET_TOKENS - token budget per chunk, default 8000</li>
+ *   <li>REVIEW_TEMPERATURE - temperature for chunk reviews, default 0.8</li>
  *   <li>RESULTS_DIR - directory for result files, default results</li>
  * </ul>
  */
@@ -25,6 +27,8 @@ public final class Config {
     public static final String DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-pro";
     public static final int DEFAULT_MAX_AGENT_ITERATIONS = 10;
     public static final int DEFAULT_SEARCH_MAX_HITS = 20;
+    public static final int DEFAULT_REVIEW_CONTEXT_BUDGET_TOKENS = 8000;
+    public static final double DEFAULT_REVIEW_TEMPERATURE = 0.8;
     public static final String DEFAULT_RESULTS_DIR = "results";
 
     private final String llmProvider;
@@ -35,6 +39,8 @@ public final class Config {
     private final String deepSeekModel;
     private final int maxAgentIterations;
     private final int searchMaxHits;
+    private final int reviewContextBudgetTokens;
+    private final double reviewTemperature;
     private final Path resultsDir;
 
     public static Config fromEnv() {
@@ -71,6 +77,10 @@ public final class Config {
                 DEFAULT_MAX_AGENT_ITERATIONS, "MAX_AGENT_ITERATIONS");
         this.searchMaxHits = parseInt(env.get("SEARCH_MAX_HITS"),
                 DEFAULT_SEARCH_MAX_HITS, "SEARCH_MAX_HITS");
+        this.reviewContextBudgetTokens = parseInt(env.get("REVIEW_CONTEXT_BUDGET_TOKENS"),
+                DEFAULT_REVIEW_CONTEXT_BUDGET_TOKENS, "REVIEW_CONTEXT_BUDGET_TOKENS");
+        this.reviewTemperature = parseDouble(env.get("REVIEW_TEMPERATURE"),
+                DEFAULT_REVIEW_TEMPERATURE, "REVIEW_TEMPERATURE");
         this.resultsDir = Path.of(valueOrDefault(env.get("RESULTS_DIR"), DEFAULT_RESULTS_DIR));
     }
 
@@ -106,6 +116,14 @@ public final class Config {
         return searchMaxHits;
     }
 
+    public int reviewContextBudgetTokens() {
+        return reviewContextBudgetTokens;
+    }
+
+    public double reviewTemperature() {
+        return reviewTemperature;
+    }
+
     public Path resultsDir() {
         return resultsDir;
     }
@@ -122,6 +140,17 @@ public final class Config {
             return Integer.parseInt(value.trim());
         } catch (NumberFormatException e) {
             throw new ConfigException(name + " must be an integer, got: " + value);
+        }
+    }
+
+    private static double parseDouble(String value, double defaultValue, String name) {
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return Double.parseDouble(value.trim());
+        } catch (NumberFormatException e) {
+            throw new ConfigException(name + " must be a number, got: " + value);
         }
     }
 }
