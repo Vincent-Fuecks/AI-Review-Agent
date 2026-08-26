@@ -17,31 +17,36 @@ import java.util.List;
 import org.vf.tools.Tool;
 
 /**
- * Client for an OpenAI-compatible /chat/completions endpoint,
- * used to run the review agent with the DeepSeek models.
+ * Client for an OpenAI-compatible /v1/chat/completions endpoint with an
+ * optional Bearer API key. Used for the company-internal Ollama endpoint
+ * (kind = "openai", US-003 Q3).
  */
-public final class DeepSeekClient implements LlmClient {
+public final class OpenAiCompatibleClient implements LlmClient {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final String baseUrl;
+    private final String endpoint;
     private final String model;
     private final String apiKey;
     private final double temperature;
     private final HttpClient http;
 
-    public DeepSeekClient(String baseUrl, String model, String apiKey) {
-        this(baseUrl, model, apiKey, 0.0);
-    }
-
-    public DeepSeekClient(String baseUrl, String model, String apiKey, double temperature) {
-        this.baseUrl = baseUrl.replaceAll("/+$", "");
+    public OpenAiCompatibleClient(String baseUrl, String model, String apiKey, double temperature) {
+        this.endpoint = buildEndpoint(baseUrl);
         this.model = model;
         this.apiKey = apiKey;
         this.temperature = temperature;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
+    }
+
+    private static String buildEndpoint(String baseUrl) {
+        String normalized = baseUrl.replaceAll("/+$", "");
+        if (normalized.endsWith("/v1")) {
+            return normalized + "/chat/completions";
+        }
+        return normalized + "/v1/chat/completions";
     }
 
     @Override
@@ -97,23 +102,25 @@ public final class DeepSeekClient implements LlmClient {
         }
         body.put("temperature", temperature);
 
-        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/chat/completions"))
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(URI.create(endpoint))
                 .timeout(Duration.ofMinutes(10))
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + apiKey)
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-                .build();
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
+        if (apiKey != null && !apiKey.isBlank()) {
+            requestBuilder.header("Authorization", "Bearer " + apiKey);
+        }
+        HttpRequest request = requestBuilder.build();
 
         HttpResponse<String> response;
         try {
             response = http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (IOException e) {
-            throw new IOException("DeepSeek API is not reachable at " + baseUrl
+            throw new IOException("Model endpoint is not reachable at " + endpoint
                     + ": " + e.getMessage(), e);
         }
 
         if (response.statusCode() != 200) {
-            throw new IOException("DeepSeek API error (status " + response.statusCode()
+            throw new IOException("Model API error (status " + response.statusCode()
                     + "): " + response.body());
         }
 

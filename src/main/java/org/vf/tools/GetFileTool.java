@@ -89,6 +89,9 @@ public final class GetFileTool implements Tool {
             if (Files.isDirectory(real)) {
                 throw new ToolException("Requested path is a directory, not a file: " + raw);
             }
+            if (SensitiveFileFilter.isSensitive(real)) {
+                throw new ToolException("Access denied: sensitive file: " + raw);
+            }
             String content = Files.readString(real);
 
             ObjectNode result = MAPPER.createObjectNode();

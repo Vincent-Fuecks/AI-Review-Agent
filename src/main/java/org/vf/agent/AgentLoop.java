@@ -23,6 +23,7 @@ import org.vf.tools.Tool;
 import org.vf.tools.ToolException;
 import org.vf.tools.ToolRegistry;
 import org.vf.util.Log;
+import org.vf.util.SecretRedactor;
 
 /**
  * The agentic loop (AC05, AC09, AC10, AC11, AC16): call the LLM, execute the
@@ -109,21 +110,24 @@ public final class AgentLoop {
                     int occurrences = toolCallCounts.merge(callKey, 1, Integer::sum);
                     if (occurrences > maxRepeatedToolCalls) {
                         Log.error("Repeated tool call detected (" + occurrences + "x): "
-                                + call.name() + " " + args + ". Aborting to avoid a loop.");
+                                + call.name() + " " + SecretRedactor.redact(args)
+                                + ". Aborting to avoid a loop.");
                         return incomplete("Repeated tool call detected: " + call.name()
                                 + " " + args);
                     }
 
                     Log.agent("Calling tool: " + call.name());
-                    Log.agent("        args=" + args);
+                    Log.agent("        args=" + SecretRedactor.redact(args));
                     ToolExecution execution = executeTool(call);
                     if (execution.failed()) {
                         consecutiveToolErrors++;
+                        Log.error("[SECURITY] Tool call rejected: " + call.name() + " - "
+                                + SecretRedactor.redact(errorText(execution.result())));
                     } else {
                         consecutiveToolErrors = 0;
                     }
                     messages.add(ChatMessage.toolResult(call.name(), call.id(),
-                            execution.result().toString()));
+                            SecretRedactor.redact(execution.result().toString())));
 
                     if (abortAfterToolErrors(consecutiveToolErrors)) {
                         Log.error("Aborting after " + consecutiveToolErrors
@@ -187,6 +191,7 @@ public final class AgentLoop {
     private ToolExecution executeTool(ToolCall call) {
         Optional<Tool> tool = registry.get(call.name());
         if (tool.isEmpty()) {
+            Log.error("[SECURITY] Model attempted to call unknown tool: " + call.name());
             return new ToolExecution(errorResult("Unknown tool: " + call.name()), true);
         }
         try {
@@ -194,6 +199,11 @@ public final class AgentLoop {
         } catch (ToolException e) {
             return new ToolExecution(errorResult(e.getMessage()), true);
         }
+    }
+
+    private static String errorText(JsonNode result) {
+        JsonNode error = result == null ? null : result.get("error");
+        return error == null ? result == null ? "" : result.toString() : error.asText("");
     }
 
     private record ToolExecution(JsonNode result, boolean failed) {

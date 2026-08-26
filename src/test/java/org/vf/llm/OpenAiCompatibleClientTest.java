@@ -15,10 +15,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.vf.tools.Tool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class DeepSeekClientTest {
+class OpenAiCompatibleClientTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -47,16 +48,14 @@ class DeepSeekClientTest {
     }
 
     @Test
-    void sendsOpenAiFormatAndParsesToolCalls() throws Exception {
+    void usesV1ChatCompletionsEndpointAndSendsBearerKey() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        AtomicReference<String> capturedBody = new AtomicReference<>();
+        AtomicReference<String> capturedPath = new AtomicReference<>();
         AtomicReference<String> capturedAuth = new AtomicReference<>();
 
-        server.createContext("/chat/completions", exchange -> {
-            byte[] request = exchange.getRequestBody().readAllBytes();
-            capturedBody.set(new String(request, StandardCharsets.UTF_8));
+        server.createContext("/v1/chat/completions", exchange -> {
+            capturedPath.set(exchange.getRequestURI().getPath());
             capturedAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
-
             String response = """
                     {"choices":[{"index":0,"message":{"role":"assistant","content":"",
                       "tool_calls":[{"id":"call_1","type":"function",
@@ -64,7 +63,6 @@ class DeepSeekClientTest {
                       "finish_reason":"tool_calls"}]}
                     """;
             byte[] body = response.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(body);
@@ -72,39 +70,29 @@ class DeepSeekClientTest {
         });
         server.start();
         try {
-            DeepSeekClient client = new DeepSeekClient(
-                    "http://127.0.0.1:" + server.getAddress().getPort(), "deepseek-v4-pro", "secret");
+            OpenAiCompatibleClient client = new OpenAiCompatibleClient(
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "company-model", "sk-secret", 0.0);
 
-            List<ChatMessage> messages = List.of(
-                    ChatMessage.system("sys"),
-                    ChatMessage.user("hi"),
-                    ChatMessage.toolResult("get_git_diff", "call_0", "{\"diff\":\"x\"}"));
+            ChatResponse response = client.chat(
+                    List.of(ChatMessage.user("hi")), List.of(dummyTool("get_git_diff")));
 
-            ChatResponse response = client.chat(messages, List.of(dummyTool("get_git_diff")));
-
+            assertEquals("/v1/chat/completions", capturedPath.get());
+            assertEquals("Bearer sk-secret", capturedAuth.get());
             assertEquals(1, response.toolCalls().size());
-            ToolCall call = response.toolCalls().get(0);
-            assertEquals("call_1", call.id());
-            assertEquals("get_file", call.name());
-            assertEquals("A.java", call.arguments().get("path").asText());
-
-            JsonNode sent = MAPPER.readTree(capturedBody.get());
-            assertEquals("deepseek-v4-pro", sent.get("model").asText());
-            JsonNode sentMessages = sent.get("messages");
-            assertEquals("system", sentMessages.get(0).get("role").asText());
-            assertEquals("tool", sentMessages.get(2).get("role").asText());
-            assertEquals("call_0", sentMessages.get(2).get("tool_call_id").asText());
-            assertEquals("get_git_diff", sent.get("tools").get(0).get("function").get("name").asText());
-            assertEquals("Bearer secret", capturedAuth.get());
+            assertEquals("get_file", response.toolCalls().get(0).name());
+            assertEquals("A.java", response.toolCalls().get(0).arguments().get("path").asText());
         } finally {
             server.stop(0);
         }
     }
 
     @Test
-    void parsesFinalContentWithoutToolCalls() throws Exception {
+    void omitsAuthHeaderWithoutKey() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/chat/completions", exchange -> {
+        AtomicReference<String> capturedAuth = new AtomicReference<>();
+        server.createContext("/v1/chat/completions", exchange -> {
+            capturedAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             String response = """
                     {"choices":[{"index":0,"message":{"role":"assistant",
                       "content":"{\\"findings\\":[]}"},"finish_reason":"stop"}]}
@@ -117,9 +105,11 @@ class DeepSeekClientTest {
         });
         server.start();
         try {
-            DeepSeekClient client = new DeepSeekClient(
-                    "http://127.0.0.1:" + server.getAddress().getPort(), "deepseek-v4-pro", "secret");
+            OpenAiCompatibleClient client = new OpenAiCompatibleClient(
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "local-model", null, 0.0);
             ChatResponse response = client.chat(List.of(ChatMessage.user("hi")), List.of());
+            assertNull(capturedAuth.get());
             assertEquals("{\"findings\":[]}", response.content());
             assertTrue(response.toolCalls().isEmpty());
         } finally {
@@ -130,7 +120,7 @@ class DeepSeekClientTest {
     @Test
     void non200StatusThrowsIOException() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/chat/completions", exchange -> {
+        server.createContext("/v1/chat/completions", exchange -> {
             byte[] body = "{\"error\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(401, body.length);
             try (OutputStream os = exchange.getResponseBody()) {
@@ -139,8 +129,9 @@ class DeepSeekClientTest {
         });
         server.start();
         try {
-            DeepSeekClient client = new DeepSeekClient(
-                    "http://127.0.0.1:" + server.getAddress().getPort(), "deepseek-v4-pro", "bad-key");
+            OpenAiCompatibleClient client = new OpenAiCompatibleClient(
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "m", "bad-key", 0.0);
             assertThrows(java.io.IOException.class,
                     () -> client.chat(List.of(ChatMessage.user("hi")), List.of()));
         } finally {

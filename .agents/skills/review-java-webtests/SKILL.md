@@ -6,22 +6,25 @@ description: Context-minimal review of all *WebTest.java files in a repository. 
 # review-java-webtests
 
 Runs the context-minimal webtest review pipeline (US-002) for all `*WebTest.java`
-files of a local repository.
+files of a local repository, using the model profile from `review-agent.toml` (US-003).
 
 ## Principles
 
-- Every phase starts with a fresh context.
-- The Ollama model has no skills and no tools; the complete task is part of the
-  initial prompt of each chunk.
+- The complete process runs in one command; internally every phase starts with a
+  fresh context.
+- The model has no skills and no tools; the complete task is part of the initial
+  prompt of each chunk.
 - Each chunk prompt contains: system prompt + `docs/WEBTESTS.md` + the chunk files.
   It does NOT contain AGENTS.md or skill instructions.
+- API keys are never passed to the model and never stored in the repository.
 - Never modify the repository under review.
 
 ## Inputs
 
 - Repository path (ask the user when it is not provided).
 - `docs/WEBTESTS.md` — review-specific webtest knowledge (read automatically by the CLI).
-- Model configuration from the environment (`OLLAMA_URL`, `OLLAMA_MODEL`).
+- `review-agent.toml` — connection profiles (`local`, `company`) and settings.
+- API keys come from the environment referenced by `api_key_env`.
 
 ## Steps
 
@@ -32,38 +35,18 @@ files of a local repository.
    ./gradlew test jar
    ```
 
-2. Phase 1 — aggregate all `*WebTest.java` files:
+2. Run the complete review process (aggregate → chunked review → merge):
 
    ```bash
-   java -jar build/libs/review-agent.jar aggregate --mode webtests <repository>
+   java -jar build/libs/review-agent.jar --mode webtests [--profile local|company] <repository>
    ```
 
-3. Phase 2 — review the files in budgeted chunks (fresh context per chunk):
-
-   ```bash
-   java -jar build/libs/review-agent.jar review --mode webtests <repository>
-   ```
-
-4. Phase 3 — merge the chunk results:
-
-   ```bash
-   java -jar build/libs/review-agent.jar merge --mode webtests <repository>
-   ```
-
-5. Report `results/webtests/merged.json` to the user, including the number of
+3. Report `results/webtests/merged.json` to the user, including the number of
    findings and any `chunk_errors` or `files_skipped`.
-
-## Shortcut
-
-All three phases at once:
-
-```bash
-java -jar build/libs/review-agent.jar run --mode webtests <repository>
-```
 
 ## Result files
 
-- `results/webtests/aggregation.json` — collected files (phase 1)
+- `results/webtests/aggregation.json` — collected files
 - `results/webtests/chunks/plan.json` — chunk plan
-- `results/webtests/chunks/chunk-NNN.json` — per-chunk results (phase 2)
-- `results/webtests/merged.json` — final merged result (phase 3)
+- `results/webtests/chunks/chunk-NNN.json` — per-chunk results
+- `results/webtests/merged.json` — final merged result

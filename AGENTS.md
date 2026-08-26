@@ -27,28 +27,30 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 Run a review:
 
 ```bash
-# Local Ollama (default provider)
-OLLAMA_MODEL=qwen3:1.7b-q4_K_M \
-  java -jar build/libs/review-agent.jar /home/vincent/Desktop/Repository/KI-Review
+# Complete review process (US-002 + US-003), default mode java
+java -jar build/libs/review-agent.jar [--profile local|company] [--mode java|webtests] <repo>
 
-# DeepSeek (OpenAI-compatible; key from DEEPSEEK_API_KEY or API_KEY)
-LLM_PROVIDER=deepseek \
-  java -jar build/libs/review-agent.jar /home/vincent/Desktop/Repository/KI-Review
+# Agentic diff review (US-001)
+java -jar build/libs/review-agent.jar agentic [--profile local|company] <repo>
 ```
 
-Configuration is environment-only (never hardcoded):
+Configuration (US-003) comes exclusively from `review-agent.toml`; API keys are
+never in the file — they are read from the environment variable referenced by
+`api_key_env`. A local gitignored `.env` is loaded additionally (OS env wins).
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LLM_PROVIDER` | `ollama` | `ollama` or `deepseek` |
-| `OLLAMA_URL` | `http://localhost:11434` | Ollama endpoint |
-| `OLLAMA_MODEL` | — (required for ollama) | Ollama model name |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible base URL |
-| `DEEPSEEK_API_KEY` | falls back to `API_KEY` | API key for DeepSeek |
-| `DEEPSEEK_MODEL` | `deepseek-v4-pro` | DeepSeek model name |
-| `MAX_AGENT_ITERATIONS` | `10` | Agent loop limit (AC11) |
-| `SEARCH_MAX_HITS` | `20` | Max search_code results |
-| `RESULTS_DIR` | `results` | Directory for result JSON files |
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `max_agent_iterations` | `10` | Agent loop limit |
+| `max_json_retries` | `2` | JSON correction retries |
+| `max_repeated_tool_calls` | `3` | Identical tool calls before abort |
+| `max_consecutive_tool_errors` | `3` | Failed tool calls in a row before abort |
+| `search_max_hits` | `20` | Max search_code results |
+| `review_context_budget_tokens` | `8000` | Token budget per chunk |
+| `review_temperature` | `0.8` | Chunk review temperature |
+| `results_dir` | `results` | Result directory |
+| `[[profiles]]` | `local` (default) | `name`, `kind` (`ollama`/`openai`), `base_url`, `model`, `api_key_env` |
+
+`REVIEW_PROFILE` env or `--profile` selects a profile (CLI wins).
 
 ## Architecture
 
@@ -63,9 +65,9 @@ Package `org.vf`:
   repeat until final answer or `MAX_AGENT_ITERATIONS`. Tool results become part
   of the context (AC16). Iteration limit marks the review incomplete (AC11).
 - **`llm/`** — `LlmClient` interface; `ChatMessage`, `ChatResponse`, `ToolCall`
-  records; `OllamaClient` (native `/api/chat`) and `DeepSeekClient`
-  (OpenAI-compatible `/chat/completions`). Tool results carry `tool_name`
-  (Ollama) and `tool_call_id` (OpenAI).
+  records; `OllamaClient` (native `/api/chat`, kind `ollama`) and
+  `OpenAiCompatibleClient` (`/v1/chat/completions`, kind `openai`, optional
+  Bearer key). Tool results carry `tool_name` (Ollama) and `tool_call_id` (OpenAI).
 - **`tools/`** — `Tool` interface + `ToolRegistry`. Tools are never wired into the
   loop directly; new tools are added by registration only.
   - `GitDiffTool` — `git diff HEAD~1 HEAD` + changed file list (AC03/AC04).
@@ -135,7 +137,7 @@ of the initial prompt.
   JSON correction retries, repeated-tool-call detection, consecutive tool-error
   aborts, and transient IO retries.
 - `GitDiffToolTest` creates a real temporary git repository.
-- Run `./gradlew test` before finalizing any change (currently 86 tests).
+- Run `./gradlew test` before finalizing any change (currently 90 tests).
 - End-to-end agentic flow: use `LLM_PROVIDER=deepseek` — the local dummy model
   `qwen3:1.7b-q4_K_M` does not emit tool calls and is only suitable for
   plumbing checks.

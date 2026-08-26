@@ -17,9 +17,10 @@ import org.vf.chunked.ChunkedReviewPipeline;
 import org.vf.chunked.Mode;
 import org.vf.config.Config;
 import org.vf.config.ConfigException;
-import org.vf.llm.DeepSeekClient;
+import org.vf.config.ConfigLoader;
 import org.vf.llm.LlmClient;
 import org.vf.llm.OllamaClient;
+import org.vf.llm.OpenAiCompatibleClient;
 import org.vf.model.Finding;
 import org.vf.model.ReviewResult;
 import org.vf.tools.GetFileTool;
@@ -31,16 +32,18 @@ import org.vf.util.Log;
 /**
  * Entry point.
  *
- * <p>US-001 (agentic diff review):</p>
- * <pre>java -jar review-agent.jar &lt;path-to-repository&gt;</pre>
- *
- * <p>US-002 (context-minimal chunked review):</p>
+ * <p>Complete review process (US-002 + US-003, default mode java):</p>
  * <pre>
- * java -jar review-agent.jar aggregate --mode java|webtests &lt;repo&gt;
- * java -jar review-agent.jar review    --mode java|webtests &lt;repo&gt;
- * java -jar review-agent.jar merge     --mode java|webtests &lt;repo&gt;
- * java -jar review-agent.jar run       --mode java|webtests &lt;repo&gt;
+ * java -jar review-agent.jar [--profile NAME] [--mode java|webtests] &lt;repo&gt;
  * </pre>
+ *
+ * <p>Agentic diff review (US-001):</p>
+ * <pre>
+ * java -jar review-agent.jar agentic [--profile NAME] &lt;repo&gt;
+ * </pre>
+ *
+ * <p>All connection settings come from review-agent.toml; API keys are read
+ * only from the environment (referenced via api_key_env).</p>
  */
 public final class Main {
 
@@ -55,46 +58,69 @@ public final class Main {
     }
 
     static int run(String[] args) {
-        if (args.length >= 1 && isChunkedCommand(args[0])) {
-            return runChunked(args);
-        }
-        return runAgentic(args);
-    }
+        boolean agentic = false;
+        String profile = null;
+        Mode mode = null;
+        Path repoPath = null;
 
-    private static boolean isChunkedCommand(String arg) {
-        return arg.equals("aggregate") || arg.equals("review")
-                || arg.equals("merge") || arg.equals("run");
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            switch (arg) {
+                case "agentic" -> agentic = true;
+                case "--profile" -> {
+                    if (i + 1 < args.length) {
+                        profile = args[++i];
+                    }
+                }
+                case "--mode" -> {
+                    if (i + 1 < args.length) {
+                        try {
+                            mode = Mode.fromId(args[++i]);
+                        } catch (IllegalArgumentException e) {
+                            Log.error(e.getMessage());
+                            return 2;
+                        }
+                    }
+                }
+                default -> {
+                    if (repoPath == null) {
+                        repoPath = Path.of(arg).toAbsolutePath().normalize();
+                    }
+                }
+            }
+        }
+
+        if (repoPath == null || !Files.isDirectory(repoPath)) {
+            printUsage();
+            return 2;
+        }
+
+        Path projectDir = Path.of("").toAbsolutePath().normalize();
+        Config config;
+        try {
+            config = ConfigLoader.load(projectDir, profile);
+        } catch (ConfigException e) {
+            Log.error(e.getMessage());
+            return 2;
+        }
+
+        if (agentic) {
+            return runAgentic(config, repoPath);
+        }
+        return runChunkedComplete(config, mode == null ? Mode.JAVA : mode, repoPath, projectDir);
     }
 
     // ------------------------------------------------------------------
     // US-001 agentic diff review
     // ------------------------------------------------------------------
 
-    private static int runAgentic(String[] args) {
-        if (args.length != 1) {
-            printUsage();
-            return 2;
-        }
-
-        Path repoPath = Path.of(args[0]).toAbsolutePath().normalize();
-        if (!Files.isDirectory(repoPath)) {
-            Log.error("Repository not found: " + repoPath);
-            return 2;
-        }
+    private static int runAgentic(Config config, Path repoPath) {
         if (!isGitRepository(repoPath)) {
             Log.error("Path is not a Git repository: " + repoPath);
             return 2;
         }
 
-        Config config;
-        try {
-            config = Config.fromEnv();
-        } catch (ConfigException e) {
-            Log.error(e.getMessage());
-            return 2;
-        }
-
-        Log.info("Starting code review");
+        Log.info("Starting code review (agentic)");
         Log.info("Repository: " + repoPath);
 
         LlmClient client;
@@ -134,90 +160,30 @@ public final class Main {
     }
 
     // ------------------------------------------------------------------
-    // US-002 context-minimal chunked review
+    // US-002 + US-003 complete chunked review process
     // ------------------------------------------------------------------
 
-    private static int runChunked(String[] args) {
-        String command = args[0];
-        Mode mode = null;
-        Path repoPath = null;
-
-        for (int i = 1; i < args.length; i++) {
-            if ("--mode".equals(args[i]) && i + 1 < args.length) {
-                try {
-                    mode = Mode.fromId(args[++i]);
-                } catch (IllegalArgumentException e) {
-                    Log.error(e.getMessage());
-                    return 2;
-                }
-            } else if (repoPath == null) {
-                repoPath = Path.of(args[i]).toAbsolutePath().normalize();
-            }
-        }
-
-        if (mode == null || repoPath == null) {
-            printUsage();
-            return 2;
-        }
-        if (!Files.isDirectory(repoPath)) {
-            Log.error("Repository not found: " + repoPath);
-            return 2;
-        }
-
-        Config config;
-        try {
-            config = Config.fromEnv();
-        } catch (ConfigException e) {
-            Log.error(e.getMessage());
-            return 2;
-        }
-
-        Path projectDir = Path.of("").toAbsolutePath().normalize();
+    private static int runChunkedComplete(Config config, Mode mode, Path repoPath, Path projectDir) {
         Path modeDir = projectDir.resolve(config.resultsDir()).resolve(mode.id()).toAbsolutePath().normalize();
         Path aggregationFile = modeDir.resolve("aggregation.json");
         Path chunksDir = modeDir.resolve("chunks");
         Path mergedFile = modeDir.resolve("merged.json");
 
-        Log.info("US-002 " + command + " mode=" + mode.id() + " repo=" + repoPath);
+        Log.info("Starting review (complete process) mode=" + mode.id() + " repo=" + repoPath);
         try {
-            switch (command) {
-                case "aggregate" -> {
-                    ChunkedReviewPipeline.aggregate(repoPath, mode, aggregationFile);
-                    return 0;
-                }
-                case "review" -> {
-                    LlmClient client = createClient(config, config.reviewTemperature());
-                    ChunkedReviewPipeline.ReviewRun reviewRun =
-                            ChunkedReviewPipeline.review(aggregationFile, mode, chunksDir,
-                                    config.reviewContextBudgetTokens(), client, projectDir);
-                    long errorChunks = reviewRun.results().stream().filter(r -> r.error() != null).count();
-                    Log.info("Review finished: " + reviewRun.results().size() + " chunks, "
-                            + errorChunks + " with errors");
-                    return errorChunks == 0 ? 0 : 1;
-                }
-                case "merge" -> {
-                    JsonNode merged = ChunkedReviewPipeline.merge(chunksDir, mode,
-                            repoPath.toString(), config.reviewContextBudgetTokens(), mergedFile);
-                    printMerged(merged);
-                    return merged.path("chunk_errors").size() == 0 ? 0 : 1;
-                }
-                case "run" -> {
-                    ChunkedReviewPipeline.aggregate(repoPath, mode, aggregationFile);
-                    LlmClient client = createClient(config, config.reviewTemperature());
-                    ChunkedReviewPipeline.ReviewRun reviewRun =
-                            ChunkedReviewPipeline.review(aggregationFile, mode, chunksDir,
-                                    config.reviewContextBudgetTokens(), client, projectDir);
-                    JsonNode merged = ChunkedReviewPipeline.merge(chunksDir, mode,
-                            repoPath.toString(), config.reviewContextBudgetTokens(), mergedFile);
-                    printMerged(merged);
-                    long errorChunks = reviewRun.results().stream().filter(r -> r.error() != null).count();
-                    return errorChunks == 0 && merged.path("chunk_errors").size() == 0 ? 0 : 1;
-                }
-                default -> {
-                    printUsage();
-                    return 2;
-                }
-            }
+            ChunkedReviewPipeline.aggregate(repoPath, mode, aggregationFile);
+
+            LlmClient client = createClient(config, config.reviewTemperature());
+            ChunkedReviewPipeline.ReviewRun reviewRun = ChunkedReviewPipeline.review(
+                    aggregationFile, mode, chunksDir, config.reviewContextBudgetTokens(),
+                    client, projectDir);
+
+            JsonNode merged = ChunkedReviewPipeline.merge(chunksDir, mode,
+                    repoPath.toString(), config.reviewContextBudgetTokens(), mergedFile);
+            printMerged(merged);
+
+            long errorChunks = reviewRun.results().stream().filter(r -> r.error() != null).count();
+            return errorChunks == 0 && merged.path("chunk_errors").size() == 0 ? 0 : 1;
         } catch (IOException e) {
             Log.error(e.getMessage());
             return 1;
@@ -239,10 +205,8 @@ public final class Main {
                     + " " + finding.path("title").asText(""));
         }
         JsonNode errors = merged.get("chunk_errors");
-        if (errors.size() > 0) {
-            for (JsonNode error : errors) {
-                Log.error(error.asText());
-            }
+        for (JsonNode error : errors) {
+            Log.error(error.asText());
         }
     }
 
@@ -251,14 +215,15 @@ public final class Main {
     // ------------------------------------------------------------------
 
     private static LlmClient createClient(Config config, double temperature) throws IOException {
-        if ("deepseek".equals(config.llmProvider())) {
-            Log.info("LLM: deepseek model=" + config.deepSeekModel()
-                    + " baseUrl=" + config.deepSeekBaseUrl());
-            return new DeepSeekClient(config.deepSeekBaseUrl(), config.deepSeekModel(),
-                    config.deepSeekApiKey(), temperature);
+        if ("openai".equals(config.kind())) {
+            Log.info("LLM: profile=" + config.profileName() + " kind=openai model="
+                    + config.model() + " baseUrl=" + config.baseUrl());
+            return new OpenAiCompatibleClient(config.baseUrl(), config.model(),
+                    config.apiKey(), temperature);
         }
-        Log.info("Ollama: " + config.ollamaUrl() + " model=" + config.ollamaModel());
-        OllamaClient ollamaClient = new OllamaClient(config.ollamaUrl(), config.ollamaModel(), temperature);
+        Log.info("Ollama: profile=" + config.profileName() + " " + config.baseUrl()
+                + " model=" + config.model());
+        OllamaClient ollamaClient = new OllamaClient(config.baseUrl(), config.model(), temperature);
         try {
             ollamaClient.ping();
         } catch (InterruptedException e) {
@@ -300,10 +265,7 @@ public final class Main {
 
     private static void printUsage() {
         System.err.println("Usage:");
-        System.err.println("  java -jar review-agent.jar <path-to-repository>");
-        System.err.println("  java -jar review-agent.jar aggregate --mode java|webtests <path-to-repository>");
-        System.err.println("  java -jar review-agent.jar review    --mode java|webtests <path-to-repository>");
-        System.err.println("  java -jar review-agent.jar merge     --mode java|webtests <path-to-repository>");
-        System.err.println("  java -jar review-agent.jar run       --mode java|webtests <path-to-repository>");
+        System.err.println("  java -jar review-agent.jar [--profile NAME] [--mode java|webtests] <repo>");
+        System.err.println("  java -jar review-agent.jar agentic [--profile NAME] <repo>");
     }
 }

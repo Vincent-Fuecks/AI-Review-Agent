@@ -73,4 +73,19 @@ class GetFileToolTest {
         GetFileTool tool = new GetFileTool(repo);
         assertThrows(ToolException.class, () -> tool.execute(args("sub")));
     }
+
+    @Test
+    void rejectsSensitiveEnvFile() throws Exception {
+        Files.writeString(repo.resolve(".env"), "API_KEY=sk-1234567890");
+        GetFileTool tool = new GetFileTool(repo);
+        ToolException e = assertThrows(ToolException.class, () -> tool.execute(args(".env")));
+        assertEquals(true, e.getMessage().contains("sensitive file"));
+    }
+
+    @Test
+    void rejectsReviewAgentConfigFile() throws Exception {
+        Files.writeString(repo.resolve("review-agent.toml"), "[[profiles]]");
+        GetFileTool tool = new GetFileTool(repo);
+        assertThrows(ToolException.class, () -> tool.execute(args("review-agent.toml")));
+    }
 }

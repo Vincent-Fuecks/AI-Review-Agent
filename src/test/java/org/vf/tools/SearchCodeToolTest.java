@@ -71,4 +71,14 @@ class SearchCodeToolTest {
         SearchCodeTool tool = new SearchCodeTool(repo, 20);
         assertThrows(ToolException.class, () -> tool.execute(MAPPER.createObjectNode()));
     }
+
+    @Test
+    void skipsSensitiveFiles() throws Exception {
+        Files.writeString(repo.resolve(".env"), "sk-1234567890 hit");
+        Files.writeString(repo.resolve("A.java"), "hit");
+        SearchCodeTool tool = new SearchCodeTool(repo, 20);
+        JsonNode result = tool.execute(args("hit"));
+        assertEquals(1, result.get("hits").size());
+        assertTrue(result.get("hits").get(0).asText().contains("A.java"));
+    }
 }

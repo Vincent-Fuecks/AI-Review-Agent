@@ -78,7 +78,7 @@ public final class SearchCodeTool implements Tool {
 
         try (Stream<Path> stream = Files.walk(repoRoot)) {
             for (Path file : stream.filter(Files::isRegularFile).toList()) {
-                if (isSkipped(file)) {
+                if (isSkipped(file) || SensitiveFileFilter.isSensitive(file)) {
                     continue;
                 }
                 if (hits.size() >= maxHits) {

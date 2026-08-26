@@ -1,0 +1,29 @@
+# Review agent configuration (US-003).
+# This file is the single source of configuration.
+# API keys are NEVER stored here — they are read from environment variables
+# referenced by api_key_env (e.g. COMPANY_OLLAMA_API_KEY).
+
+# Global settings
+max_agent_iterations = 10
+max_json_retries = 2
+max_repeated_tool_calls = 3
+max_consecutive_tool_errors = 3
+search_max_hits = 20
+review_context_budget_tokens = 8000
+review_temperature = 0.8
+results_dir = "results"
+
+# Local Ollama (native /api/chat)
+[[profiles]]
+name = "local"
+kind = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen3:1.7b-q4_K_M"
+
+# Company-internal Ollama (OpenAI-compatible /v1/chat/completions)
+[[profiles]]
+name = "company"
+kind = "openai"
+base_url = "https://ollama.company.internal"
+model = "company-review-model"
+api_key_env = "COMPANY_OLLAMA_API_KEY"
