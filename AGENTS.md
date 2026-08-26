@@ -1,0 +1,126 @@
+# KI-Review-Agent — Agent Guidelines
+
+## Project
+
+Agentic code review prototype (V0) that lets an LLM review a local Git repository by
+calling tools instead of receiving the whole repository as prompt context.
+
+- User Story: `US/US-001.txt`
+- Language: Java 17 (no Spring Boot)
+- Build: Gradle 9.5 wrapper (`build.gradle.kts`)
+- Dependencies: Jackson 2.18.3 (JSON), JDK `java.net.http.HttpClient` (HTTP), Git CLI
+- Entry point: `org.vf.Main`
+- Runnable artifact: `build/libs/review-agent.jar` (self-contained fat jar)
+
+## Commands
+
+Build system: `./gradlew` — always run with Java 17, because the system default Java is 1.6:
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+
+./gradlew test        # compile + run all tests
+./gradlew jar         # build build/libs/review-agent.jar
+./gradlew test jar    # both
+```
+
+Run a review:
+
+```bash
+# Local Ollama (default provider)
+OLLAMA_MODEL=qwen3:1.7b-q4_K_M \
+  java -jar build/libs/review-agent.jar /home/vincent/Desktop/Repository/KI-Review
+
+# DeepSeek (OpenAI-compatible; key from DEEPSEEK_API_KEY or API_KEY)
+LLM_PROVIDER=deepseek \
+  java -jar build/libs/review-agent.jar /home/vincent/Desktop/Repository/KI-Review
+```
+
+Configuration is environment-only (never hardcoded):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LLM_PROVIDER` | `ollama` | `ollama` or `deepseek` |
+| `OLLAMA_URL` | `http://localhost:11434` | Ollama endpoint |
+| `OLLAMA_MODEL` | — (required for ollama) | Ollama model name |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible base URL |
+| `DEEPSEEK_API_KEY` | falls back to `API_KEY` | API key for DeepSeek |
+| `DEEPSEEK_MODEL` | `deepseek-v4-pro` | DeepSeek model name |
+| `MAX_AGENT_ITERATIONS` | `10` | Agent loop limit (AC11) |
+| `SEARCH_MAX_HITS` | `20` | Max search_code results |
+| `RESULTS_DIR` | `results` | Directory for result JSON files |
+
+## Architecture
+
+Package `org.vf`:
+
+- **`Main`** — CLI entry. Validates the repository path (exists + is a Git repo),
+  loads `Config`, selects the LLM client, registers tools, runs the loop, writes
+  the result to `results/review-<timestamp>.json`, prints findings summary.
+  Exit codes: `0` success, `1` review failed/incomplete, `2` usage/config/repo errors.
+- **`agent/AgentLoop`** — the agentic loop: system prompt + tool definitions,
+  call LLM, execute returned tool calls, feed results back as `tool` messages,
+  repeat until final answer or `MAX_AGENT_ITERATIONS`. Tool results become part
+  of the context (AC16). Iteration limit marks the review incomplete (AC11).
+- **`llm/`** — `LlmClient` interface; `ChatMessage`, `ChatResponse`, `ToolCall`
+  records; `OllamaClient` (native `/api/chat`) and `DeepSeekClient`
+  (OpenAI-compatible `/chat/completions`). Tool results carry `tool_name`
+  (Ollama) and `tool_call_id` (OpenAI).
+- **`tools/`** — `Tool` interface + `ToolRegistry`. Tools are never wired into the
+  loop directly; new tools are added by registration only.
+  - `GitDiffTool` — `git diff HEAD~1 HEAD` + changed file list (AC03/AC04).
+  - `GetFileTool` — file content by repo-relative path. Rejects absolute paths,
+    `..` traversal, symlink escapes; missing files return a clean error (AC07).
+  - `SearchCodeTool` — case-insensitive substring search over text files, skips
+    `.git`/build dirs/binary files, capped at `SEARCH_MAX_HITS` (AC08).
+- **`prompt/Prompt`** — English system prompt with tool usage and the JSON
+  output contract (AC12/AC15).
+- **`parser/ReviewParser`** — extracts the JSON object from the model output and
+  validates it against the Java model; never trusts the model blindly (AC13/AC14).
+- **`model/`** — `Finding`, `ReviewResult`, `Severity` (`HIGH`/`MEDIUM`/`LOW`).
+- **`config/Config`** — env-based configuration with validation.
+- **`util/Log`** — console logging with `[INFO]`/`[AGENT]`/`[ERROR]` prefixes.
+  Never log secrets or credentials (AC17).
+
+Data flow: repo path → validation → config → LLM client → AgentLoop
+(system prompt + tools) → model tool calls → tool results returned to model →
+final JSON → `ReviewParser` validation → `results/review-<timestamp>.json`.
+
+## Conventions
+
+- **Java 17 only.** No Spring Boot, no extra HTTP/JSON libraries beyond Jackson.
+- **English everywhere** — code, comments, prompts, and JSON output.
+- **Tool Registry** — add tools via `ToolRegistry.register(...)`, never via
+  `if (toolName.equals(...))` in the loop.
+- **Path safety** — `GetFileTool` must keep rejecting absolute paths, `..`
+  traversal, and symlink escapes; do not weaken the `startsWith(repoRoot)` checks.
+- **Structured output** — final review is always the AC13 JSON shape:
+  `{"findings":[{"severity","file","line","title","description","recommendation"}]}`;
+  `line` is optional; empty result is `{"findings":[]}`.
+- **Errors** — understandable messages and non-zero exit codes; invalid model
+  JSON is a clean error, not a crash (AC14).
+- **No full-repo prompt** — the initial LLM call contains only system prompt +
+  tool definitions; context is built through tool calls (AC15).
+
+## Testing
+
+- JUnit 5 (BOM 6.0.0); tests under `src/test/java` mirror `src/main/java`.
+- Client tests use `com.sun.net.httpserver.HttpServer` as a mock backend and
+  assert request format + response parsing (Ollama and DeepSeek).
+- `AgentLoopTest` uses a scripted `LlmClient` to verify tool execution, final
+  answer parsing, invalid JSON handling, unknown tools, and the iteration limit.
+- `GitDiffToolTest` creates a real temporary git repository.
+- Run `./gradlew test` before finalizing any change (currently 52 tests).
+- End-to-end agentic flow: use `LLM_PROVIDER=deepseek` — the local dummy model
+  `qwen3:1.7b-q4_K_M` does not emit tool calls and is only suitable for
+  plumbing checks.
+
+## Notes
+
+- `reasonix.toml` (schema v3) configures the coding agent: DeepSeek + Ollama
+  providers, sandbox `workspace_root` pinned to this project, and the skill
+  root `agent/skills`.
+- Agent Skill `001_US_check` is installed at `.agents/skills/001_US_check/SKILL.md`
+  (pre-implementation US review).
+- `results/` is git-ignored; result files are generated artifacts.
+- The review target repository for tests is `/home/vincent/Desktop/Repository/KI-Review`.
