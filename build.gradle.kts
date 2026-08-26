@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.compile.JavaCompile
+
 plugins {
     id("java")
     application
@@ -10,10 +12,10 @@ repositories {
     mavenCentral()
 }
 
-java {
-    toolchain {
-        languageVersion = JavaLanguageVersion.of(17)
-    }
+// Compile to Java 17 bytecode with whatever JDK (17 or 21) runs Gradle,
+// so the project builds on both Java 17 and Java 21 machines.
+tasks.withType<JavaCompile>().configureEach {
+    options.release = 17
 }
 
 application {

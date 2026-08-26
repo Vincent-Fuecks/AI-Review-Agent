@@ -2,22 +2,25 @@
 
 ## Project
 
-Agentic code review prototype (V0) that lets an LLM review a local Git repository by
+Agentic code review prototype that lets an LLM review a local Git repository by
 calling tools instead of receiving the whole repository as prompt context.
 
-- User Story: `US/US-001.txt`
-- Language: Java 17 (no Spring Boot)
+- User Stories: `US/US-001.txt` (agentic diff review), `US/002.md` (context-minimal
+  chunked review), `US/003.md` (profiles, secrets, file-access security)
+- Language: Java 17 bytecode (builds with JDK 17 or 21, no Spring Boot)
 - Build: Gradle 9.5 wrapper (`build.gradle.kts`)
-- Dependencies: Jackson 2.18.3 (JSON), JDK `java.net.http.HttpClient` (HTTP), Git CLI
+- Dependencies: Jackson 2.18.3 (JSON), tomlj 1.1.1 (TOML config), JDK
+  `java.net.http.HttpClient` (HTTP), Git CLI
 - Entry point: `org.vf.Main`
 - Runnable artifact: `build/libs/review-agent.jar` (self-contained fat jar)
 
 ## Commands
 
-Build system: `./gradlew` — always run with Java 17, because the system default Java is 1.6:
+Build system: `./gradlew` — run it with a full JDK (17 or 21). The system default
+Java is 1.6 and `/usr/lib/jvm/java-17-openjdk-amd64` is JRE-only, so use e.g.:
 
 ```bash
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export JAVA_HOME=/home/vincent/.jdks/jbr-17.0.12   # full JDK 17 with javac
 
 ./gradlew test        # compile + run all tests
 ./gradlew jar         # build build/libs/review-agent.jar
@@ -56,14 +59,17 @@ never in the file — they are read from the environment variable referenced by
 
 Package `org.vf`:
 
-- **`Main`** — CLI entry. Validates the repository path (exists + is a Git repo),
-  loads `Config`, selects the LLM client, registers tools, runs the loop, writes
-  the result to `results/review-<timestamp>.json`, prints findings summary.
-  Exit codes: `0` success, `1` review failed/incomplete, `2` usage/config/repo errors.
+- **`Main`** — CLI entry. Two flows: the complete chunked review
+  (`[--profile] [--mode java|webtests] <repo>`) and the agentic diff review
+  (`agentic [--profile] <repo>`). Loads `Config`, selects the LLM client,
+  registers tools, runs the flow, writes results. Exit codes: `0` success,
+  `1` review failed/incomplete, `2` usage/config/repo errors.
 - **`agent/AgentLoop`** — the agentic loop: system prompt + tool definitions,
   call LLM, execute returned tool calls, feed results back as `tool` messages,
-  repeat until final answer or `MAX_AGENT_ITERATIONS`. Tool results become part
-  of the context (AC16). Iteration limit marks the review incomplete (AC11).
+  repeat until final answer or `max_agent_iterations`. Hardened: JSON correction
+  retries, repeated-tool-call detection, consecutive tool-error abort, IO retry,
+  `[SECURITY]` logging for rejected/unknown tool calls, secret redaction in
+  tool results.
 - **`llm/`** — `LlmClient` interface; `ChatMessage`, `ChatResponse`, `ToolCall`
   records; `OllamaClient` (native `/api/chat`, kind `ollama`) and
   `OpenAiCompatibleClient` (`/v1/chat/completions`, kind `openai`, optional
@@ -72,17 +78,23 @@ Package `org.vf`:
   loop directly; new tools are added by registration only.
   - `GitDiffTool` — `git diff HEAD~1 HEAD` + changed file list (AC03/AC04).
   - `GetFileTool` — file content by repo-relative path. Rejects absolute paths,
-    `..` traversal, symlink escapes; missing files return a clean error (AC07).
+    `..` traversal, symlink escapes, and sensitive files (AC07/US-003).
   - `SearchCodeTool` — case-insensitive substring search over text files, skips
-    `.git`/build dirs/binary files, capped at `SEARCH_MAX_HITS` (AC08).
+    `.git`/build dirs/binary files/sensitive files, capped at `search_max_hits`.
+  - `SensitiveFileFilter` — blocks `.env`, `*.pem`, `*.key`, `*.p12`,
+    `review-agent.toml` etc.
 - **`prompt/Prompt`** — English system prompt with tool usage and the JSON
   output contract (AC12/AC15).
 - **`parser/ReviewParser`** — extracts the JSON object from the model output and
   validates it against the Java model; never trusts the model blindly (AC13/AC14).
+  Repairs trailing commas, accepts `line` as numeric string, finds JSON in
+  fences/multiple objects.
 - **`model/`** — `Finding`, `ReviewResult`, `Severity` (`HIGH`/`MEDIUM`/`LOW`).
-- **`config/Config`** — env-based configuration with validation.
-- **`util/Log`** — console logging with `[INFO]`/`[AGENT]`/`[ERROR]` prefixes.
-  Never log secrets or credentials (AC17).
+- **`config/`** — `Config` (resolved settings), `ConfigLoader` (reads
+  `review-agent.toml`), `EnvLoader` (OS env + gitignored `.env`), `Profile`.
+  API keys only via `api_key_env` — never from the file.
+- **`util/`** — `Log` (`[INFO]`/`[AGENT]`/`[WARN]`/`[ERROR]`, no secrets) and
+  `SecretRedactor` (masks `sk-…` keys and Bearer tokens).
 
 Data flow: repo path → validation → config → LLM client → AgentLoop
 (system prompt + tools) → model tool calls → tool results returned to model →
@@ -90,10 +102,10 @@ final JSON → `ReviewParser` validation → `results/review-<timestamp>.json`.
 
 ### US-002 — context-minimal chunked review
 
-`Main` also provides the phase commands `aggregate` / `review` / `merge` / `run`
-with `--mode java|webtests` (see `US/002.md`). Every phase starts with a fresh
-context; the review model gets no tools and no skills — the whole task is part
-of the initial prompt.
+The default CLI flow (`[--profile] [--mode java|webtests] <repo>`) runs the
+complete process: aggregate → budgeted chunk review → merge (see `US/002.md`).
+Every phase starts with a fresh context; the review model gets no tools and no
+skills — the whole task is part of the initial prompt.
 
 - **`chunked/Mode`** — JAVA (`*.java`) or WEBTESTS (`*WebTest.java`).
 - **`chunked/Aggregator`** — collects matching files in discovery order.
@@ -113,12 +125,16 @@ of the initial prompt.
 
 ## Conventions
 
-- **Java 17 only.** No Spring Boot, no extra HTTP/JSON libraries beyond Jackson.
+- **Java 17 bytecode** — build with JDK 17 or 21 (`--release 17`). No Spring
+  Boot, no extra HTTP/JSON libraries beyond Jackson/tomlj.
 - **English everywhere** — code, comments, prompts, and JSON output.
 - **Tool Registry** — add tools via `ToolRegistry.register(...)`, never via
   `if (toolName.equals(...))` in the loop.
 - **Path safety** — `GetFileTool` must keep rejecting absolute paths, `..`
   traversal, and symlink escapes; do not weaken the `startsWith(repoRoot)` checks.
+- **Secret safety** — API keys only via `api_key_env` (never in `review-agent.toml`,
+  never logged, never sent to the model). Sensitive files stay blocked; tool
+  results are redacted before reaching the model.
 - **Structured output** — final review is always the AC13 JSON shape:
   `{"findings":[{"severity","file","line","title","description","recommendation"}]}`;
   `line` is optional; empty result is `{"findings":[]}`.
@@ -131,26 +147,25 @@ of the initial prompt.
 
 - JUnit 5 (BOM 6.0.0); tests under `src/test/java` mirror `src/main/java`.
 - Client tests use `com.sun.net.httpserver.HttpServer` as a mock backend and
-  assert request format + response parsing (Ollama and DeepSeek).
+  assert request format + response parsing (Ollama and OpenAI-compatible clients).
 - `AgentLoopTest` uses a scripted `LlmClient` to verify tool execution, final
   answer parsing, invalid JSON handling, unknown tools, the iteration limit,
   JSON correction retries, repeated-tool-call detection, consecutive tool-error
   aborts, and transient IO retries.
 - `GitDiffToolTest` creates a real temporary git repository.
 - Run `./gradlew test` before finalizing any change (currently 90 tests).
-- End-to-end agentic flow: use `LLM_PROVIDER=deepseek` — the local dummy model
-  `qwen3:1.7b-q4_K_M` does not emit tool calls and is only suitable for
-  plumbing checks.
+- Do not run end-to-end reviews with the local dummy model in tests — it is slow
+  and unreliable. Checking that Ollama is reachable (`/api/tags`) is enough.
 
 ## Agent-loop resilience
 
 The agentic loop (US-001) is hardened against model errors:
 
 - invalid final JSON is sent back to the model for correction
-  (`MAX_JSON_RETRIES`, default 2),
-- repeated identical tool calls abort the loop (`MAX_REPEATED_TOOL_CALLS`, default 3),
+  (`max_json_retries`, default 2),
+- repeated identical tool calls abort the loop (`max_repeated_tool_calls`, default 3),
 - consecutive failed tool calls abort the loop
-  (`MAX_CONSECUTIVE_TOOL_ERRORS`, default 3),
+  (`max_consecutive_tool_errors`, default 3),
 - transient LLM request errors are retried once,
 - `ReviewParser` extracts JSON from fences/multiple objects, repairs trailing
   commas, and accepts `line` as a numeric string.
@@ -160,12 +175,15 @@ The agentic loop (US-001) is hardened against model errors:
 - `reasonix.toml` (schema v3) configures the coding agent: DeepSeek + Ollama
   providers, sandbox `workspace_root` pinned to this project, and the skill
   root `agent/skills`.
+- `review-agent.toml` is the single source of configuration for the review
+  agent itself (US-003). Never put API keys there; use `api_key_env` and a
+  gitignored `.env` (OS env wins).
 - Agent Skills:
   - `001_US_check` — pre-implementation US review (`.agents/skills/001_US_check/SKILL.md`)
   - `review-java` — US-002 pipeline, JAVA mode (`.agents/skills/review-java/SKILL.md`)
   - `review-java-webtests` — US-002 pipeline, WEBTESTS mode (`.agents/skills/review-java-webtests/SKILL.md`)
 - US-002 review knowledge lives in `docs/JAVA.md` and `docs/WEBTESTS.md`; these
   files are injected into every chunk prompt and must stay English.
-- `results/` is git-ignored; result files are generated artifacts. US-002
-  writes `results/java/` and `results/webtests/`.
+- `results/`, `.env`, `*.pem`, `*.key`, `*.p12` are git-ignored. Result files
+  are generated artifacts; US-002 writes `results/java/` and `results/webtests/`.
 - The review target repository for tests is `/home/vincent/Desktop/Repository/KI-Review`.
