@@ -131,12 +131,27 @@ of the initial prompt.
 - Client tests use `com.sun.net.httpserver.HttpServer` as a mock backend and
   assert request format + response parsing (Ollama and DeepSeek).
 - `AgentLoopTest` uses a scripted `LlmClient` to verify tool execution, final
-  answer parsing, invalid JSON handling, unknown tools, and the iteration limit.
+  answer parsing, invalid JSON handling, unknown tools, the iteration limit,
+  JSON correction retries, repeated-tool-call detection, consecutive tool-error
+  aborts, and transient IO retries.
 - `GitDiffToolTest` creates a real temporary git repository.
-- Run `./gradlew test` before finalizing any change (currently 76 tests).
+- Run `./gradlew test` before finalizing any change (currently 86 tests).
 - End-to-end agentic flow: use `LLM_PROVIDER=deepseek` — the local dummy model
   `qwen3:1.7b-q4_K_M` does not emit tool calls and is only suitable for
   plumbing checks.
+
+## Agent-loop resilience
+
+The agentic loop (US-001) is hardened against model errors:
+
+- invalid final JSON is sent back to the model for correction
+  (`MAX_JSON_RETRIES`, default 2),
+- repeated identical tool calls abort the loop (`MAX_REPEATED_TOOL_CALLS`, default 3),
+- consecutive failed tool calls abort the loop
+  (`MAX_CONSECUTIVE_TOOL_ERRORS`, default 3),
+- transient LLM request errors are retried once,
+- `ReviewParser` extracts JSON from fences/multiple objects, repairs trailing
+  commas, and accepts `line` as a numeric string.
 
 ## Notes
 

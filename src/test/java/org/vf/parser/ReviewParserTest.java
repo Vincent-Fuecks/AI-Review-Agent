@@ -90,4 +90,31 @@ class ReviewParserTest {
     void rejectsEmptyOutput() {
         assertThrows(ParseException.class, () -> ReviewParser.parse("   "));
     }
+
+    @Test
+    void acceptsLineAsNumericString() throws Exception {
+        String json = """
+                {"findings":[{"severity":"LOW","file":"f","line":"42",
+                "title":"t","description":"d","recommendation":"r"}]}
+                """;
+        ReviewResult result = ReviewParser.parse(json);
+        assertEquals(42, result.findings().get(0).line());
+    }
+
+    @Test
+    void repairsTrailingCommas() throws Exception {
+        String json = """
+                {"findings":[{"severity":"HIGH","file":"f","line":1,"title":"t",
+                "description":"d","recommendation":"r",},],}
+                """;
+        ReviewResult result = ReviewParser.parse(json);
+        assertEquals(1, result.findings().size());
+    }
+
+    @Test
+    void extractsValidJsonWhenMultipleObjectsPresent() throws Exception {
+        String output = "Here is a sample: {\"foo\":1} and the result: {\"findings\":[]} done";
+        ReviewResult result = ReviewParser.parse(output);
+        assertEquals(0, result.findings().size());
+    }
 }

@@ -157,4 +157,64 @@ class AgentLoopTest {
         assertEquals(0, result.findings().size());
         assertNull(result.error());
     }
+
+    @Test
+    void invalidFinalJsonIsCorrectedAfterRetry() {
+        ScriptedClient client = new ScriptedClient(List.of(
+                new ChatResponse("not json", List.of(), "stop"),
+                new ChatResponse(EMPTY_FINDINGS, List.of(), "stop")));
+
+        ReviewResult result = new AgentLoop(client, new ToolRegistry(), 10, 2, 3, 3).run();
+        assertEquals(0, result.findings().size());
+        assertNull(result.error());
+    }
+
+    @Test
+    void jsonRetriesExhaustedYieldsError() {
+        ScriptedClient client = new ScriptedClient(List.of(
+                new ChatResponse("still not json", List.of(), "stop")));
+
+        ReviewResult result = new AgentLoop(client, new ToolRegistry(), 10, 1, 3, 3).run();
+        assertNotNull(result.error());
+        assertTrue(result.error().contains("invalid JSON"));
+    }
+
+    @Test
+    void repeatedToolCallAbortsLoop() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(dummyTool("get_git_diff"));
+        ScriptedClient client = new ScriptedClient(List.of(
+                new ChatResponse("", List.of(new ToolCall("get_git_diff", MAPPER.createObjectNode())), "tool_calls")));
+
+        ReviewResult result = new AgentLoop(client, registry, 10, 2, 2, 3).run();
+        assertTrue(Boolean.TRUE.equals(result.incomplete()));
+        assertTrue(result.error().contains("Repeated tool call"));
+    }
+
+    @Test
+    void consecutiveToolErrorsAbortLoop() {
+        ToolRegistry registry = new ToolRegistry();
+        ScriptedClient client = new ScriptedClient(List.of(
+                new ChatResponse("", List.of(new ToolCall("unknown_tool", MAPPER.createObjectNode())), "tool_calls")));
+
+        ReviewResult result = new AgentLoop(client, registry, 10, 2, 3, 2).run();
+        assertTrue(Boolean.TRUE.equals(result.incomplete()));
+        assertTrue(result.error().contains("consecutive tool errors"));
+    }
+
+    @Test
+    void transientIoErrorIsRetried() {
+        AtomicInteger calls = new AtomicInteger();
+        LlmClient flaky = (messages, tools) -> {
+            if (calls.incrementAndGet() == 1) {
+                throw new IOException("connection reset");
+            }
+            return new ChatResponse(EMPTY_FINDINGS, List.of(), "stop");
+        };
+
+        ReviewResult result = new AgentLoop(flaky, new ToolRegistry(), 10).run();
+        assertEquals(2, calls.get());
+        assertEquals(0, result.findings().size());
+        assertNull(result.error());
+    }
 }

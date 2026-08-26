@@ -110,7 +110,9 @@ public final class Main {
         registry.register(new GetFileTool(repoPath));
         registry.register(new SearchCodeTool(repoPath, config.searchMaxHits()));
 
-        AgentLoop loop = new AgentLoop(client, registry, config.maxAgentIterations());
+        AgentLoop loop = new AgentLoop(client, registry, config.maxAgentIterations(),
+                config.maxJsonRetries(), config.maxRepeatedToolCalls(),
+                config.maxConsecutiveToolErrors());
         ReviewResult result = loop.run();
 
         writeResultFile(config, result);

@@ -115,4 +115,24 @@ class ConfigTest {
         assertThrows(ConfigException.class,
                 () -> new Config(Map.of("OLLAMA_MODEL", "m", "REVIEW_TEMPERATURE", "abc")));
     }
+
+    @Test
+    void agentResilienceDefaultsAreApplied() {
+        Config config = new Config(Map.of("OLLAMA_MODEL", "m"));
+        assertEquals(2, config.maxJsonRetries());
+        assertEquals(3, config.maxRepeatedToolCalls());
+        assertEquals(3, config.maxConsecutiveToolErrors());
+    }
+
+    @Test
+    void agentResilienceCanBeOverridden() {
+        Config config = new Config(Map.of(
+                "OLLAMA_MODEL", "m",
+                "MAX_JSON_RETRIES", "5",
+                "MAX_REPEATED_TOOL_CALLS", "4",
+                "MAX_CONSECUTIVE_TOOL_ERRORS", "2"));
+        assertEquals(5, config.maxJsonRetries());
+        assertEquals(4, config.maxRepeatedToolCalls());
+        assertEquals(2, config.maxConsecutiveToolErrors());
+    }
 }

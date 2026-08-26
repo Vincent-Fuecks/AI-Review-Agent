@@ -14,6 +14,9 @@ import java.util.Map;
  *   <li>DEEPSEEK_API_KEY - required for provider deepseek (falls back to API_KEY)</li>
  *   <li>DEEPSEEK_MODEL - default deepseek-v4-pro</li>
  *   <li>MAX_AGENT_ITERATIONS - loop limit, default 10</li>
+ *   <li>MAX_JSON_RETRIES - how often the model may correct invalid JSON, default 2</li>
+ *   <li>MAX_REPEATED_TOOL_CALLS - same tool call allowed before aborting, default 3</li>
+ *   <li>MAX_CONSECUTIVE_TOOL_ERRORS - failed tool calls in a row before aborting, default 3</li>
  *   <li>SEARCH_MAX_HITS - max search results, default 20</li>
  *   <li>REVIEW_CONTEXT_BUDGET_TOKENS - token budget per chunk, default 8000</li>
  *   <li>REVIEW_TEMPERATURE - temperature for chunk reviews, default 0.8</li>
@@ -26,6 +29,9 @@ public final class Config {
     public static final String DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com";
     public static final String DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-pro";
     public static final int DEFAULT_MAX_AGENT_ITERATIONS = 10;
+    public static final int DEFAULT_MAX_JSON_RETRIES = 2;
+    public static final int DEFAULT_MAX_REPEATED_TOOL_CALLS = 3;
+    public static final int DEFAULT_MAX_CONSECUTIVE_TOOL_ERRORS = 3;
     public static final int DEFAULT_SEARCH_MAX_HITS = 20;
     public static final int DEFAULT_REVIEW_CONTEXT_BUDGET_TOKENS = 8000;
     public static final double DEFAULT_REVIEW_TEMPERATURE = 0.8;
@@ -38,6 +44,9 @@ public final class Config {
     private final String deepSeekApiKey;
     private final String deepSeekModel;
     private final int maxAgentIterations;
+    private final int maxJsonRetries;
+    private final int maxRepeatedToolCalls;
+    private final int maxConsecutiveToolErrors;
     private final int searchMaxHits;
     private final int reviewContextBudgetTokens;
     private final double reviewTemperature;
@@ -75,6 +84,12 @@ public final class Config {
 
         this.maxAgentIterations = parseInt(env.get("MAX_AGENT_ITERATIONS"),
                 DEFAULT_MAX_AGENT_ITERATIONS, "MAX_AGENT_ITERATIONS");
+        this.maxJsonRetries = parseInt(env.get("MAX_JSON_RETRIES"),
+                DEFAULT_MAX_JSON_RETRIES, "MAX_JSON_RETRIES");
+        this.maxRepeatedToolCalls = parseInt(env.get("MAX_REPEATED_TOOL_CALLS"),
+                DEFAULT_MAX_REPEATED_TOOL_CALLS, "MAX_REPEATED_TOOL_CALLS");
+        this.maxConsecutiveToolErrors = parseInt(env.get("MAX_CONSECUTIVE_TOOL_ERRORS"),
+                DEFAULT_MAX_CONSECUTIVE_TOOL_ERRORS, "MAX_CONSECUTIVE_TOOL_ERRORS");
         this.searchMaxHits = parseInt(env.get("SEARCH_MAX_HITS"),
                 DEFAULT_SEARCH_MAX_HITS, "SEARCH_MAX_HITS");
         this.reviewContextBudgetTokens = parseInt(env.get("REVIEW_CONTEXT_BUDGET_TOKENS"),
@@ -110,6 +125,18 @@ public final class Config {
 
     public int maxAgentIterations() {
         return maxAgentIterations;
+    }
+
+    public int maxJsonRetries() {
+        return maxJsonRetries;
+    }
+
+    public int maxRepeatedToolCalls() {
+        return maxRepeatedToolCalls;
+    }
+
+    public int maxConsecutiveToolErrors() {
+        return maxConsecutiveToolErrors;
     }
 
     public int searchMaxHits() {
