@@ -1,0 +1,463 @@
+ser Story: Agentischer KI-Code-Review-Prototyp
+
+Titel: KI-Review-Agent mit lokalem Ollama-Modell und dynamischem Repository-Zugriff
+
+Als Entwickler/Code-Reviewer
+möchte ich einen KI-Agenten haben, der einen Git-Diff analysiert und bei Bedarf selbstständig relevante Informationen aus dem Repository abruft,
+damit auch mit einem lokal betriebenen Modell mit begrenztem Context Window sinnvolle Code Reviews durchgeführt werden können.
+
+Ziel
+
+Der Prototyp soll demonstrieren, dass ein lokales Ollama-Modell einen Code Review agentisch durchführen kann.
+
+Das Modell soll nicht das komplette Repository als Prompt erhalten. Stattdessen bekommt es Tools zur Verfügung gestellt und entscheidet selbst, wann es zusätzlichen Kontext benötigt.
+
+Der Prototyp soll zunächst lokal über die Kommandozeile ausgeführt werden. Eine GitHub-/GitLab-Integration ist ausdrücklich nicht Bestandteil dieser User Story.
+
+Akzeptanzkriterien
+AC01 – Repository auswählen
+
+Der Agent muss mit einem lokalen Git-Repository arbeiten können.
+
+Beispiel:
+
+java -jar review-agent.jar /path/to/repository
+
+Erwartung:
+
+Der angegebene Pfad wird als Git-Repository verwendet.
+Existiert das Repository nicht, wird ein verständlicher Fehler ausgegeben.
+Ist der Pfad kein Git-Repository, wird der Review nicht gestartet.
+AC02 – Ollama konfigurieren
+
+Der verwendete Ollama-Endpunkt und das Modell müssen konfigurierbar sein.
+
+Beispiel:
+
+OLLAMA_URL=http://localhost:11434
+OLLAMA_MODEL=<model-name>
+
+Erwartung:
+
+Der Agent verbindet sich mit dem lokalen Ollama-Service.
+Das Modell wird nicht fest im Code hinterlegt.
+Ist Ollama nicht erreichbar, wird ein verständlicher Fehler ausgegeben.
+AC03 – Git-Diff abrufen
+
+Der Agent muss den zu reviewenden Git-Diff abrufen können.
+
+Für den Prototypen reicht zunächst:
+
+git diff HEAD~1 HEAD
+
+Der Diff muss dem Agenten als Tool-Ergebnis zur Verfügung stehen.
+
+AC04 – Geänderte Dateien erkennen
+
+Der Agent muss die durch den Diff betroffenen Dateien erkennen können.
+
+Beispiel:
+
+src/main/java/com/example/PaymentService.java
+src/main/java/com/example/OrderService.java
+src/test/java/com/example/PaymentServiceTest.java
+
+Diese Information soll dem Modell über einen Tool-Call zur Verfügung stehen.
+
+AC05 – Agentisches Verhalten
+
+Der Agent darf nicht einfach einen statischen Prompt mit sämtlichen Repository-Dateien erzeugen.
+
+Das Modell muss selbst entscheiden können, ob zusätzlicher Kontext benötigt wird.
+
+Beispiel:
+
+Model
+ ↓
+get_git_diff()
+ ↓
+Model
+ ↓
+get_file("PaymentService.java")
+ ↓
+Model
+ ↓
+search_code("processPayment")
+ ↓
+Model
+ ↓
+Final Review
+AC06 – Tool get_git_diff
+
+Der Agent stellt dem Modell ein Tool zur Verfügung:
+
+get_git_diff()
+
+Input:
+
+Keine Parameter.
+
+Output:
+
+Der relevante Git-Diff.
+
+AC07 – Tool get_file
+
+Der Agent stellt dem Modell ein Tool zur Verfügung:
+
+get_file(path)
+
+Input:
+
+{
+  "path": "src/main/java/PaymentService.java"
+}
+
+Output:
+
+Der Inhalt der angeforderten Datei.
+
+Sicherheitsanforderungen:
+
+Es darf nur auf Dateien innerhalb des konfigurierten Repository-Verzeichnisses zugegriffen werden.
+../ bzw. Path-Traversal muss verhindert werden.
+Nicht vorhandene Dateien müssen sauber behandelt werden.
+AC08 – Tool search_code
+
+Der Agent stellt dem Modell ein Tool zur Verfügung:
+
+search_code(query)
+
+Beispiel:
+
+{
+  "query": "processPayment"
+}
+
+Das Tool liefert relevante Treffer aus dem Repository zurück.
+
+Beispiel:
+
+PaymentService.java:42
+public PaymentResult processPayment(...)
+
+CheckoutService.java:87
+paymentService.processPayment(...)
+
+Für V0 reicht eine einfache textbasierte Suche. Eine Vector Database ist nicht erforderlich.
+
+AC09 – Tool Calls ausführen
+
+Wenn das Modell einen Tool Call zurückgibt, muss der Agent:
+
+den Tool-Namen erkennen,
+die Parameter parsen,
+das entsprechende Tool ausführen,
+das Ergebnis dem Modell zurückgeben.
+
+Beispiel:
+
+Model:
+get_file("PaymentService.java")
+
+Agent:
+→ liest Datei
+
+Agent:
+→ sendet Tool Result an Modell
+
+Model:
+→ analysiert Ergebnis
+AC10 – Agent Loop
+
+Der Agent muss mehrere Modell-/Tool-Interaktionen unterstützen.
+
+Der grundsätzliche Ablauf:
+
+START
+  │
+  ▼
+LLM aufrufen
+  │
+  ▼
+Tool Call?
+ ┌┴─────────────┐
+ │              │
+Ja             Nein
+ │              │
+ ▼              ▼
+Tool          Final Answer
+ausführen
+ │
+ ▼
+Ergebnis
+ │
+ └──────► LLM
+
+Der Agent darf also nicht nach dem ersten Tool Call abbrechen.
+
+AC11 – Maximale Anzahl Tool Calls
+
+Um Endlosschleifen zu verhindern, muss der Agent eine maximale Anzahl an Iterationen besitzen.
+
+Beispiel:
+
+MAX_AGENT_ITERATIONS=10
+
+Wenn das Limit erreicht wird:
+
+wird der Agent beendet,
+der Review wird als nicht vollständig abgeschlossen gekennzeichnet,
+es darf keine Endlosschleife entstehen.
+
+Der Wert muss konfigurierbar sein.
+
+AC12 – Review-Aufgabe
+
+Der Agent erhält als Systeminstruktion, dass er einen Code Review durchführen soll.
+
+Er soll insbesondere nach folgenden Problemen suchen:
+
+funktionale Fehler
+falsches Verhalten
+NullPointer-/Null-Handling
+fehlende Validierung
+Security-Probleme
+Fehlerbehandlung
+relevante Edge Cases
+offensichtliche Concurrency-Probleme
+fehlende wichtige Tests
+
+Der Agent soll keine reinen Style-/Formatierungsprobleme melden.
+
+AC13 – Strukturierte Ausgabe
+
+Das finale Ergebnis des Agenten muss strukturiertes JSON sein.
+
+Beispiel:
+
+{
+  "findings": [
+    {
+      "severity": "HIGH",
+      "file": "src/main/java/PaymentService.java",
+      "line": 42,
+      "title": "Possible NullPointerException",
+      "description": "The customer can be null at this point.",
+      "recommendation": "Validate the customer before accessing it."
+    }
+  ]
+}
+
+Wenn keine Probleme gefunden wurden:
+
+{
+  "findings": []
+}
+AC14 – Validierung des JSON
+
+Die Anwendung darf dem Modell nicht blind vertrauen.
+
+Das finale JSON muss gegen das erwartete Java-Modell validiert werden.
+
+Ungültige Antworten müssen erkannt werden.
+
+Beispiel:
+
+Model returned invalid JSON
+        ↓
+Agent
+        ↓
+Fehler protokollieren
+
+Optional kann der Agent in einer späteren Version einen JSON-Recovery-/Retry-Mechanismus erhalten.
+
+Für V0 reicht eine saubere Fehlermeldung.
+
+AC15 – Keine vollständige Repository-Übergabe
+
+Der Agent darf nicht initial das komplette Repository an das Modell übergeben.
+
+Initial verfügbar:
+
+System Prompt
++
+Tool Definitions
+
+Der Kontext wird anschließend über Tool Calls aufgebaut.
+
+AC16 – Tool-Ergebnisse sind Teil des Agent Contexts
+
+Alle vom Agenten angeforderten Informationen müssen anschließend für das Modell verfügbar sein.
+
+Beispiel:
+
+Tool:
+get_file(PaymentService.java)
+
+Result:
+<file content>
+
+Danach muss das Modell dieses Ergebnis bei seiner nächsten Entscheidung berücksichtigen können.
+
+AC17 – Logging
+
+Der Agent muss nachvollziehbar machen, was während des Reviews passiert ist.
+
+Beispiel:
+
+[INFO] Starting code review
+[INFO] Changed files: 3
+
+[AGENT] Calling tool: get_git_diff
+
+[AGENT] Calling tool: get_file
+        path=PaymentService.java
+
+[AGENT] Calling tool: search_code
+        query=processPayment
+
+[AGENT] Final review generated
+
+[INFO] Findings: 2
+
+Dabei dürfen keine unnötigen Secrets oder Zugangsdaten geloggt werden.
+
+Technische Anforderungen
+Technologie
+
+Für V0:
+
+Java 21
+Maven
+Jackson
+Ollama
+Git CLI
+
+Optional kann ein HTTP-Client aus dem JDK verwendet werden:
+
+java.net.http.HttpClient
+
+Es ist zunächst kein Spring Boot notwendig.
+
+Komponenten
+
+Die Anwendung soll mindestens folgende Komponenten besitzen:
+
+review-agent
+│
+├── Agent
+│   └── AgentLoop
+│
+├── LLM
+│   └── OllamaClient
+│
+├── Tools
+│   ├── GitDiffTool
+│   ├── GetFileTool
+│   └── SearchCodeTool
+│
+├── ToolRegistry
+│
+├── Prompt
+│
+├── ReviewParser
+│
+└── Model
+    ├── ReviewResult
+    └── Finding
+Tool Registry
+
+Die Tools sollen nicht direkt im Agent Loop verdrahtet werden.
+
+Statt:
+
+if (toolName.equals("get_file")) {
+    ...
+}
+
+soll es konzeptionell eine Registry geben:
+
+ToolRegistry
+│
+├── get_git_diff
+├── get_file
+└── search_code
+
+Damit können später weitere Tools hinzugefügt werden:
+
+get_method
+get_callers
+get_callees
+get_tests
+get_git_history
+
+ohne den Agent Loop grundlegend umzubauen.
+
+Nicht Bestandteil des MVP
+
+Folgende Punkte würde ich bewusst aus dem ersten Scope herauslassen:
+
+GitHub-/GitLab-Integration
+automatische PR-Kommentare
+Vector Database
+Embeddings
+RAG
+AST-basierte Analyse
+Call Graph
+Multi-Agent-System
+MCP
+Fine-Tuning
+LangGraph/Spring AI o.ä.
+persistentes Agent Memory
+Web UI
+automatische Code Changes
+
+Das sind sinnvolle spätere Erweiterungen, aber sie würden den Proof of Concept unnötig aufblasen.
+
+Definition of Done
+
+Die User Story ist abgeschlossen, wenn folgender Ablauf lokal funktioniert:
+
+1. Entwickler startet Agent
+          ↓
+2. Repository wird geladen
+          ↓
+3. Agent verbindet sich mit Ollama
+          ↓
+4. Modell erhält System Prompt + Tools
+          ↓
+5. Modell ruft get_git_diff() auf
+          ↓
+6. Agent führt Tool aus
+          ↓
+7. Modell analysiert Diff
+          ↓
+8. Modell fordert bei Bedarf
+   get_file() / search_code() an
+          ↓
+9. Agent führt Tool Calls aus
+          ↓
+10. Modell führt Review durch
+          ↓
+11. Agent erhält finales JSON
+          ↓
+12. JSON wird validiert
+          ↓
+13. Review wird ausgegeben
+Erfolgskriterium für den PoC
+
+Der wichtigste Nachweis ist nicht, dass der Agent technisch funktioniert.
+
+Der PoC soll zeigen:
+
+Kann unser 20-GB-Ollama-Modell durch selbstständige Tool-Nutzung einen besseren Code Review durchführen, als wenn wir ihm nur den ursprünglichen Git-Diff geben?
+
+Dafür würde ich eure bereits vorhandenen 5–10 echten PRs als Vergleichstest verwenden:
+
+Variante	Kontext	Ziel
+A	Nur Diff	Baseline
+B	Diff + kompletter geänderter Code	Vergleich
+C	Agent + Tools	eigentlicher PoC
+
+Wenn C bei euren realen PRs weniger False Positives und mehr echte Findings liefert, habt ihr einen sehr guten Beleg dafür, dass der agentische Ansatz mit eurem vorhandenen Modell funktioniert.

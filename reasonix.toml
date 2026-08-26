@@ -1,0 +1,29 @@
+# Reasonix project configuration for KI-Review-Agent (schema v3).
+# Resolves over ~/.reasonix/config.toml; secrets go in ~/.reasonix/.env, never here.
+
+config_version = 3
+
+# Coding agent model. "deepseek-pro" is defined in the global config.
+# (The Java review agent from US-001 talks to Ollama itself via
+#  OLLAMA_URL / OLLAMA_MODEL — that is independent of this file.)
+default_model = "deepseek-pro"
+
+# Local Ollama provider, exposed through its OpenAI-compatible /v1 endpoint.
+# Ollama ignores the Authorization header, so any non-empty key works.
+[[providers]]
+name           = "ollama"
+kind           = "openai"
+base_url       = "http://localhost:11434/v1"
+model          = "qwen3:1.7b-q4_K_M"
+api_key_env    = "OLLAMA_API_KEY"
+context_window = 40960
+
+# Keep writes inside this project. The global config currently pins the
+# workspace to VRM-Rust-Workflow — without this, edits here would be blocked.
+[sandbox]
+workspace_root = "/home/vincent/Desktop/Repository/KI-Review-Agent"
+bash           = "enforce"   # default, kept explicit
+
+# Make agent/skills/001_US_check.md invokable as /001_US_check.
+[skills]
+paths = ["agent/skills"]
