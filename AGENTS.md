@@ -54,7 +54,7 @@ never in the file — they are read from the environment variable referenced by
 | `review_temperature` | `0.8` | Chunk review temperature |
 | `results_dir` | `results` | Result directory |
 | `base_branch` | `master` | Base branch for the feature-branch diff |
-| `[[profiles]]` | `local` (default) | `name`, `kind` (`ollama`/`openai`), `base_url`, `model`, `api_key_env` |
+| `[[profiles]]` | `local` (default) | Profiles: `local` (ollama), `company` (openai), `deepseek` (openai) — `name`, `kind` (`ollama`/`openai`), `base_url`, `model`, `api_key_env` |
 
 `REVIEW_PROFILE` env or `--profile` selects a profile (CLI wins).
 
@@ -160,7 +160,12 @@ skills — the whole task is part of the initial prompt.
   JSON correction retries, repeated-tool-call detection, consecutive tool-error
   aborts, and transient IO retries.
 - `GitDiffToolTest` creates a real temporary git repository.
-- Run `./gradlew test` before finalizing any change (currently 99 tests).
+- `GitDiffToolFeatureBranchTest` (US-007) compares a dummy feature branch A
+  against master in a real temporary repository — fully offline, no LLM.
+- `GoldStandardTest` verifies `US/007-gold-standard.md`: it must parse with
+  `ReviewParser` and be consistent with the committed code on `test-branch` of
+  the KI-Review repository (skipped when that repository is unavailable).
+- Run `./gradlew test` before finalizing any change (currently 105 tests).
 - Do not run end-to-end reviews with the local dummy model in tests — it is slow
   and unreliable. Checking that Ollama is reachable (`/api/tags`) is enough.
 
@@ -185,6 +190,9 @@ The agentic loop (US-001) is hardened against model errors:
 - `review-agent.toml` is the single source of configuration for the review
   agent itself (US-003). Never put API keys there; use `api_key_env` and a
   gitignored `.env` (OS env wins).
+- DeepSeek review profile: `--profile deepseek` uses the OpenAI-compatible
+  client against `https://api.deepseek.com` (`deepseek-chat`); the API key is
+  read from `DEEPSEEK_API_KEY` (OS env or gitignored `.env`).
 - Agent Skills:
   - `001_US_check` — pre-implementation US review (`.agents/skills/001_US_check/SKILL.md`)
   - `review-java` — US-002 pipeline, JAVA mode (`.agents/skills/review-java/SKILL.md`)

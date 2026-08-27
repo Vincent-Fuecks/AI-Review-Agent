@@ -28,3 +28,11 @@ kind = "openai"
 base_url = "https://ollama.company.internal"
 model = "company-review-model"
 api_key_env = "COMPANY_OLLAMA_API_KEY"
+
+# DeepSeek (OpenAI-compatible /v1/chat/completions)
+[[profiles]]
+name = "deepseek"
+kind = "openai"
+base_url = "https://api.deepseek.com"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"

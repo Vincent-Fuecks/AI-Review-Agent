@@ -87,6 +87,45 @@ class ConfigLoaderTest {
     }
 
     @Test
+    void loadsDeepSeekProfile() throws Exception {
+        writeConfig("""
+                [[profiles]]
+                name = "local"
+                kind = "ollama"
+                base_url = "http://localhost:11434"
+                model = "qwen3:1.7b-q4_K_M"
+
+                [[profiles]]
+                name = "deepseek"
+                kind = "openai"
+                base_url = "https://api.deepseek.com"
+                model = "deepseek-chat"
+                api_key_env = "DEEPSEEK_API_KEY"
+                """);
+        Config config = ConfigLoader.load(projectDir, "deepseek",
+                Map.of("DEEPSEEK_API_KEY", "sk-deepseek-test"));
+        assertEquals("deepseek", config.profileName());
+        assertEquals("openai", config.kind());
+        assertEquals("https://api.deepseek.com", config.baseUrl());
+        assertEquals("deepseek-chat", config.model());
+        assertEquals("sk-deepseek-test", config.apiKey());
+    }
+
+    @Test
+    void deepSeekProfileRequiresApiKey() throws Exception {
+        writeConfig("""
+                [[profiles]]
+                name = "deepseek"
+                kind = "openai"
+                base_url = "https://api.deepseek.com"
+                model = "deepseek-chat"
+                api_key_env = "DEEPSEEK_API_KEY"
+                """);
+        assertThrows(ConfigException.class,
+                () -> ConfigLoader.load(projectDir, "deepseek", Map.of()));
+    }
+
+    @Test
     void cliProfileOverridesDefault() throws Exception {
         writeConfig(TOML);
         Config config = ConfigLoader.load(projectDir, "company",
