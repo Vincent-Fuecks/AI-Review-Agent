@@ -80,6 +80,7 @@ public final class ConfigLoader {
                 profile.model(),
                 apiKey,
                 profile.apiKeyEnv(),
+                stringValue(toml, "base_branch", Config.DEFAULT_BASE_BRANCH),
                 intValue(toml, "max_agent_iterations", Config.DEFAULT_MAX_AGENT_ITERATIONS),
                 intValue(toml, "max_json_retries", Config.DEFAULT_MAX_JSON_RETRIES),
                 intValue(toml, "max_repeated_tool_calls", Config.DEFAULT_MAX_REPEATED_TOOL_CALLS),

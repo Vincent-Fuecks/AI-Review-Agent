@@ -17,6 +17,7 @@ public final class Config {
     public static final int DEFAULT_REVIEW_CONTEXT_BUDGET_TOKENS = 8000;
     public static final double DEFAULT_REVIEW_TEMPERATURE = 0.8;
     public static final String DEFAULT_RESULTS_DIR = "results";
+    public static final String DEFAULT_BASE_BRANCH = "master";
 
     private final String profileName;
     private final String kind;
@@ -24,6 +25,7 @@ public final class Config {
     private final String model;
     private final String apiKey;
     private final String apiKeyEnv;
+    private final String baseBranch;
     private final int maxAgentIterations;
     private final int maxJsonRetries;
     private final int maxRepeatedToolCalls;
@@ -34,7 +36,7 @@ public final class Config {
     private final Path resultsDir;
 
     public Config(String profileName, String kind, String baseUrl, String model,
-                  String apiKey, String apiKeyEnv,
+                  String apiKey, String apiKeyEnv, String baseBranch,
                   int maxAgentIterations, int maxJsonRetries,
                   int maxRepeatedToolCalls, int maxConsecutiveToolErrors,
                   int searchMaxHits, int reviewContextBudgetTokens,
@@ -45,6 +47,7 @@ public final class Config {
         this.model = model;
         this.apiKey = apiKey;
         this.apiKeyEnv = apiKeyEnv;
+        this.baseBranch = baseBranch;
         this.maxAgentIterations = maxAgentIterations;
         this.maxJsonRetries = maxJsonRetries;
         this.maxRepeatedToolCalls = maxRepeatedToolCalls;
@@ -82,6 +85,11 @@ public final class Config {
 
     public String apiKeyEnv() {
         return apiKeyEnv;
+    }
+
+    /** Base branch used by the git diff tool (default {@code master}). */
+    public String baseBranch() {
+        return baseBranch;
     }
 
     public int maxAgentIterations() {

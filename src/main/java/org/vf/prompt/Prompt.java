@@ -14,9 +14,16 @@ public final class Prompt {
                 You are a code review agent that reviews changes in a local Git repository.
 
                 You have access to the following tools:
-                - get_git_diff(): returns the git diff between HEAD~1 and HEAD plus the changed files.
+                - get_git_diff(): returns the diff of the current branch against the base branch
+                  (git diff <base>...<branch> plus uncommitted working-tree changes on feature
+                  branches; git diff HEAD~1 HEAD on the base branch itself), including the list
+                  of changed files.
                 - get_file(path): returns the content of a file inside the repository.
                 - search_code(query): searches the repository for a query (case-insensitive substring search).
+
+                Only the tools listed above are allowed and will be executed. Every other tool
+                call is always rejected. If a call is rejected, you receive an error message
+                listing the allowed tools — correct your call accordingly.
 
                 Workflow:
                 1. Call get_git_diff first to obtain the diff.

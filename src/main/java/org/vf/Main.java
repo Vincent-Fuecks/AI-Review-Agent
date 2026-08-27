@@ -132,7 +132,7 @@ public final class Main {
         }
 
         ToolRegistry registry = new ToolRegistry();
-        registry.register(new GitDiffTool(repoPath));
+        registry.register(new GitDiffTool(repoPath, config.baseBranch()));
         registry.register(new GetFileTool(repoPath));
         registry.register(new SearchCodeTool(repoPath, config.searchMaxHits()));
 

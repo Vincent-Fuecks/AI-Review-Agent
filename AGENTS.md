@@ -6,7 +6,9 @@ Agentic code review prototype that lets an LLM review a local Git repository by
 calling tools instead of receiving the whole repository as prompt context.
 
 - User Stories: `US/US-001.txt` (agentic diff review), `US/002.md` (context-minimal
-  chunked review), `US/003.md` (profiles, secrets, file-access security)
+  chunked review), `US/003.md` (profiles, secrets, file-access security),
+  `US/005.md` (feature-branch diff), `US/006.md` (tool-call feedback),
+  `US/007.md` (dummy-project branch-vs-master test)
 - Language: Java 17 bytecode (builds with JDK 17 or 21, no Spring Boot)
 - Build: Gradle 9.5 wrapper (`build.gradle.kts`)
 - Dependencies: Jackson 2.18.3 (JSON), tomlj 1.1.1 (TOML config), JDK
@@ -51,6 +53,7 @@ never in the file — they are read from the environment variable referenced by
 | `review_context_budget_tokens` | `8000` | Token budget per chunk |
 | `review_temperature` | `0.8` | Chunk review temperature |
 | `results_dir` | `results` | Result directory |
+| `base_branch` | `master` | Base branch for the feature-branch diff |
 | `[[profiles]]` | `local` (default) | `name`, `kind` (`ollama`/`openai`), `base_url`, `model`, `api_key_env` |
 
 `REVIEW_PROFILE` env or `--profile` selects a profile (CLI wins).
@@ -69,22 +72,26 @@ Package `org.vf`:
   repeat until final answer or `max_agent_iterations`. Hardened: JSON correction
   retries, repeated-tool-call detection, consecutive tool-error abort, IO retry,
   `[SECURITY]` logging for rejected/unknown tool calls, secret redaction in
-  tool results.
+  tool results. Rejected tool calls (unknown tool, invalid/nameless call) get
+  feedback with the full list of allowed tools from the registry (US-006).
 - **`llm/`** — `LlmClient` interface; `ChatMessage`, `ChatResponse`, `ToolCall`
   records; `OllamaClient` (native `/api/chat`, kind `ollama`) and
   `OpenAiCompatibleClient` (`/v1/chat/completions`, kind `openai`, optional
   Bearer key). Tool results carry `tool_name` (Ollama) and `tool_call_id` (OpenAI).
 - **`tools/`** — `Tool` interface + `ToolRegistry`. Tools are never wired into the
   loop directly; new tools are added by registration only.
-  - `GitDiffTool` — `git diff HEAD~1 HEAD` + changed file list (AC03/AC04).
+  - `GitDiffTool` — on a feature branch: `git diff <base>...<branch>` plus
+    uncommitted working-tree changes (`git diff HEAD`, staged + unstaged);
+    on the base branch / detached HEAD: fallback `git diff HEAD~1 HEAD`.
+    Result includes `changed_files`, `diff`, `branch`, `base_branch` (US-005).
   - `GetFileTool` — file content by repo-relative path. Rejects absolute paths,
     `..` traversal, symlink escapes, and sensitive files (AC07/US-003).
   - `SearchCodeTool` — case-insensitive substring search over text files, skips
     `.git`/build dirs/binary files/sensitive files, capped at `search_max_hits`.
   - `SensitiveFileFilter` — blocks `.env`, `*.pem`, `*.key`, `*.p12`,
     `review-agent.toml` etc.
-- **`prompt/Prompt`** — English system prompt with tool usage and the JSON
-  output contract (AC12/AC15).
+- **`prompt/Prompt`** — English system prompt with tool usage, the "only the
+  listed tools are allowed" note (US-006) and the JSON output contract (AC12/AC15).
 - **`parser/ReviewParser`** — extracts the JSON object from the model output and
   validates it against the Java model; never trusts the model blindly (AC13/AC14).
   Repairs trailing commas, accepts `line` as numeric string, finds JSON in
@@ -153,7 +160,7 @@ skills — the whole task is part of the initial prompt.
   JSON correction retries, repeated-tool-call detection, consecutive tool-error
   aborts, and transient IO retries.
 - `GitDiffToolTest` creates a real temporary git repository.
-- Run `./gradlew test` before finalizing any change (currently 90 tests).
+- Run `./gradlew test` before finalizing any change (currently 99 tests).
 - Do not run end-to-end reviews with the local dummy model in tests — it is slow
   and unreliable. Checking that Ollama is reachable (`/api/tags`) is enough.
 

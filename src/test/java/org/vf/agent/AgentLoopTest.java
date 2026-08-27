@@ -2,10 +2,13 @@ package org.vf.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -18,6 +21,7 @@ import org.vf.tools.Tool;
 import org.vf.tools.ToolRegistry;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,6 +34,7 @@ class AgentLoopTest {
 
     private static class ScriptedClient implements LlmClient {
         private final List<ChatResponse> script;
+        private final List<List<ChatMessage>> calls = new ArrayList<>();
         private int index = 0;
 
         ScriptedClient(List<ChatResponse> script) {
@@ -39,6 +44,7 @@ class AgentLoopTest {
         @Override
         public ChatResponse chat(List<ChatMessage> messages, List<Tool> tools)
                 throws IOException {
+            calls.add(new ArrayList<>(messages));
             if (script.isEmpty()) {
                 return new ChatResponse(EMPTY_FINDINGS, List.of(), "stop");
             }
@@ -46,6 +52,14 @@ class AgentLoopTest {
             index++;
             return response;
         }
+    }
+
+    private static String toolResultContent(List<ChatMessage> messages) {
+        return messages.stream()
+                .filter(message -> "tool".equals(message.role()))
+                .map(ChatMessage::content)
+                .reduce((first, second) -> second)
+                .orElse("");
     }
 
     private static Tool dummyTool(String name) {
@@ -147,8 +161,11 @@ class AgentLoopTest {
     }
 
     @Test
-    void unknownToolReturnsErrorToModelAndContinues() {
+    void unknownToolGetsAllowedToolsFeedbackAndLoopContinues() {
         ToolRegistry registry = new ToolRegistry();
+        registry.register(dummyTool("get_git_diff"));
+        registry.register(dummyTool("get_file"));
+
         ScriptedClient client = new ScriptedClient(List.of(
                 new ChatResponse("", List.of(new ToolCall("unknown_tool", MAPPER.createObjectNode())), "tool_calls"),
                 new ChatResponse(EMPTY_FINDINGS, List.of(), "stop")));
@@ -156,6 +173,91 @@ class AgentLoopTest {
         ReviewResult result = new AgentLoop(client, registry, 10).run();
         assertEquals(0, result.findings().size());
         assertNull(result.error());
+
+        String feedback = toolResultContent(client.calls.get(1));
+        assertTrue(feedback.contains("\"error\":\"Unknown tool: unknown_tool\""));
+        assertTrue(feedback.contains("\"rejected_tool\":\"unknown_tool\""));
+        assertTrue(feedback.contains("allowed_tools"));
+        assertTrue(feedback.contains("get_git_diff"));
+        assertTrue(feedback.contains("get_file"));
+        assertTrue(feedback.contains("always rejected"));
+    }
+
+    @Test
+    void invalidArgumentsGetSchemaFeedbackAndLoopContinues() {
+        ToolRegistry registry = new ToolRegistry();
+        AtomicInteger executions = new AtomicInteger();
+        registry.register(new Tool() {
+            @Override
+            public String name() {
+                return "get_file";
+            }
+
+            @Override
+            public String description() {
+                return "reads a file";
+            }
+
+            @Override
+            public JsonNode parametersSchema() {
+                ObjectNode schema = MAPPER.createObjectNode();
+                schema.put("type", "object");
+
+                ObjectNode path = MAPPER.createObjectNode();
+                path.put("type", "string");
+                ObjectNode properties = MAPPER.createObjectNode();
+                properties.set("path", path);
+                schema.set("properties", properties);
+
+                ArrayNode required = MAPPER.createArrayNode();
+                required.add("path");
+                schema.set("required", required);
+                return schema;
+            }
+
+            @Override
+            public JsonNode execute(JsonNode arguments) {
+                executions.incrementAndGet();
+                return MAPPER.createObjectNode().put("ok", true);
+            }
+        });
+
+        ScriptedClient client = new ScriptedClient(List.of(
+                new ChatResponse("", List.of(new ToolCall("get_file", MAPPER.createObjectNode())), "tool_calls"),
+                new ChatResponse("", List.of(new ToolCall("get_file", MAPPER.createObjectNode().put("path", 123))), "tool_calls"),
+                new ChatResponse("", List.of(new ToolCall("get_file", MAPPER.createObjectNode().put("path", "A.java"))), "tool_calls"),
+                new ChatResponse(EMPTY_FINDINGS, List.of(), "stop")));
+
+        ReviewResult result = new AgentLoop(client, registry, 10).run();
+        assertNull(result.error());
+        assertEquals(1, executions.get());
+
+        String missingFeedback = toolResultContent(client.calls.get(1));
+        assertTrue(missingFeedback.contains("Missing required argument: path"));
+        assertTrue(missingFeedback.contains("allowed_tools"));
+        assertTrue(missingFeedback.contains("\"required\":[\"path\"]"));
+
+        String typeFeedback = toolResultContent(client.calls.get(2));
+        assertTrue(typeFeedback.contains("expected a string"));
+        assertTrue(typeFeedback.contains("\"rejected_tool\":\"get_file\""));
+    }
+
+    @Test
+    void namelessToolCallIsRejectedWithoutRejectedToolField() {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(dummyTool("get_git_diff"));
+
+        ScriptedClient client = new ScriptedClient(List.of(
+                new ChatResponse("", List.of(new ToolCall(null, MAPPER.createObjectNode())), "tool_calls"),
+                new ChatResponse(EMPTY_FINDINGS, List.of(), "stop")));
+
+        ReviewResult result = new AgentLoop(client, registry, 10).run();
+        assertNull(result.error());
+
+        String feedback = toolResultContent(client.calls.get(1));
+        assertTrue(feedback.contains("Tool call without a name"));
+        assertTrue(feedback.contains("allowed_tools"));
+        assertFalse(feedback.contains("rejected_tool"));
     }
 
     @Test

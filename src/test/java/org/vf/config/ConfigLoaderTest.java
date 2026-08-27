@@ -69,6 +69,21 @@ class ConfigLoaderTest {
         assertEquals(2000, config.reviewContextBudgetTokens());
         assertEquals(0.3, config.reviewTemperature(), 0.0001);
         assertEquals("out/results", config.resultsDir().toString());
+        assertEquals("master", config.baseBranch());
+    }
+
+    @Test
+    void loadsBaseBranchFromFile() throws Exception {
+        writeConfig("""
+                base_branch = "main"
+                [[profiles]]
+                name = "local"
+                kind = "ollama"
+                base_url = "http://localhost:11434"
+                model = "qwen3:1.7b-q4_K_M"
+                """);
+        Config config = ConfigLoader.load(projectDir, null, Map.of());
+        assertEquals("main", config.baseBranch());
     }
 
     @Test

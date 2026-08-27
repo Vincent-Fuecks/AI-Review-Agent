@@ -12,6 +12,7 @@ search_max_hits = 20
 review_context_budget_tokens = 8000
 review_temperature = 0.8
 results_dir = "results"
+base_branch = "master"
 
 # Local Ollama (native /api/chat)
 [[profiles]]

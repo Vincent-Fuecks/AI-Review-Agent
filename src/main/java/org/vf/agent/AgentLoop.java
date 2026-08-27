@@ -2,6 +2,7 @@ package org.vf.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -97,7 +98,8 @@ public final class AgentLoop {
                         consecutiveToolErrors++;
                         Log.error("Model returned a tool call without a name");
                         messages.add(ChatMessage.toolResult(null, call.id(),
-                                errorResult("Tool call without a name").toString()));
+                                SecretRedactor.redact(rejectedToolResult(
+                                        null, "Tool call without a name", registry).toString())));
                         if (abortAfterToolErrors(consecutiveToolErrors)) {
                             return incomplete("Too many consecutive tool errors ("
                                     + consecutiveToolErrors + ")");
@@ -191,14 +193,75 @@ public final class AgentLoop {
     private ToolExecution executeTool(ToolCall call) {
         Optional<Tool> tool = registry.get(call.name());
         if (tool.isEmpty()) {
-            Log.error("[SECURITY] Model attempted to call unknown tool: " + call.name());
-            return new ToolExecution(errorResult("Unknown tool: " + call.name()), true);
+            return new ToolExecution(rejectedToolResult(
+                    call.name(), "Unknown tool: " + call.name(), registry), true);
+        }
+        String validationError = validateArguments(tool.get(), call.arguments());
+        if (validationError != null) {
+            return new ToolExecution(rejectedToolResult(
+                    call.name(), validationError, registry), true);
         }
         try {
             return new ToolExecution(tool.get().execute(call.arguments()), false);
         } catch (ToolException e) {
-            return new ToolExecution(errorResult(e.getMessage()), true);
+            return new ToolExecution(rejectedToolResult(call.name(), e.getMessage(), registry), true);
         }
+    }
+
+    /**
+     * Builds the feedback returned to the model when a tool call is rejected
+     * (US-006): the reason, the rejected tool name (omitted when the call had
+     * no name) and the full list of allowed tools from the registry, including
+     * the statement that all other tool calls are always rejected.
+     */
+    private static JsonNode rejectedToolResult(String toolName, String reason, ToolRegistry registry) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("error", reason);
+        if (toolName != null && !toolName.isBlank()) {
+            node.put("rejected_tool", toolName);
+        }
+        ArrayNode allowed = node.putArray("allowed_tools");
+        for (Tool tool : registry.all()) {
+            ObjectNode entry = allowed.addObject();
+            entry.put("name", tool.name());
+            entry.put("description", tool.description());
+            entry.set("parameters", tool.parametersSchema());
+        }
+        node.put("hint", "Only the listed tools are allowed and will be executed. "
+                + "All other tool calls are always rejected.");
+        return node;
+    }
+
+    /**
+     * Lightweight V0 argument validation (US-006 AC04): required fields must
+     * be present and non-blank, and fields declared as {@code string} in the
+     * parameter schema must actually be strings. Extra fields are ignored.
+     *
+     * @return the rejection reason, or {@code null} when the arguments are acceptable
+     */
+    private static String validateArguments(Tool tool, JsonNode arguments) {
+        JsonNode schema = tool.parametersSchema();
+        if (schema == null) {
+            return null;
+        }
+        JsonNode required = schema.get("required");
+        if (required == null || !required.isArray()) {
+            return null;
+        }
+        JsonNode properties = schema.get("properties");
+        for (JsonNode field : required) {
+            String name = field.asText();
+            JsonNode value = arguments == null ? null : arguments.get(name);
+            if (value == null || value.isNull() || (value.isValueNode() && value.asText().isBlank())) {
+                return "Missing required argument: " + name;
+            }
+            JsonNode property = properties == null ? null : properties.get(name);
+            JsonNode type = property == null ? null : property.get("type");
+            if (type != null && "string".equals(type.asText()) && !value.isTextual()) {
+                return "Invalid argument '" + name + "': expected a string";
+            }
+        }
+        return null;
     }
 
     private static String errorText(JsonNode result) {
@@ -207,11 +270,5 @@ public final class AgentLoop {
     }
 
     private record ToolExecution(JsonNode result, boolean failed) {
-    }
-
-    private static JsonNode errorResult(String message) {
-        ObjectNode node = MAPPER.createObjectNode();
-        node.put("error", message);
-        return node;
     }
 }
