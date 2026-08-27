@@ -24,6 +24,7 @@ import org.vf.tools.Tool;
 import org.vf.tools.ToolException;
 import org.vf.tools.ToolRegistry;
 import org.vf.util.Log;
+import org.vf.util.RunLog;
 import org.vf.util.SecretRedactor;
 
 /**
@@ -52,19 +53,32 @@ public final class AgentLoop {
     private final int maxJsonRetries;
     private final int maxRepeatedToolCalls;
     private final int maxConsecutiveToolErrors;
+    private final RunLog runLog;
 
     public AgentLoop(LlmClient client, ToolRegistry registry, int maxIterations) {
-        this(client, registry, maxIterations, 2, 3, 3);
+        this(client, registry, maxIterations, null);
+    }
+
+    public AgentLoop(LlmClient client, ToolRegistry registry, int maxIterations, RunLog runLog) {
+        this(client, registry, maxIterations, 2, 3, 3, runLog);
     }
 
     public AgentLoop(LlmClient client, ToolRegistry registry, int maxIterations,
                      int maxJsonRetries, int maxRepeatedToolCalls, int maxConsecutiveToolErrors) {
+        this(client, registry, maxIterations, maxJsonRetries, maxRepeatedToolCalls,
+                maxConsecutiveToolErrors, null);
+    }
+
+    public AgentLoop(LlmClient client, ToolRegistry registry, int maxIterations,
+                     int maxJsonRetries, int maxRepeatedToolCalls, int maxConsecutiveToolErrors,
+                     RunLog runLog) {
         this.client = client;
         this.registry = registry;
         this.maxIterations = maxIterations;
         this.maxJsonRetries = maxJsonRetries;
         this.maxRepeatedToolCalls = maxRepeatedToolCalls;
         this.maxConsecutiveToolErrors = maxConsecutiveToolErrors;
+        this.runLog = runLog;
     }
 
     public ReviewResult run() {
@@ -77,7 +91,17 @@ public final class AgentLoop {
         int jsonRetriesLeft = maxJsonRetries;
         int consecutiveToolErrors = 0;
 
+        logEvent("context_reset", "agentic_loop", null, null, payload()
+                .put("reason", "run_start"));
+
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
+            logEvent("llm_request", "agentic_loop", iteration, null, payload()
+                    .put("messages", messages.size())
+                    .put("tools", tools.size())
+                    .put("estimated_chars", messages.stream()
+                            .mapToInt(m -> m.content() == null ? 0 : m.content().length())
+                            .sum()));
+
             ChatResponse response;
             try {
                 response = chatWithRetry(messages, tools);
@@ -90,6 +114,7 @@ public final class AgentLoop {
                         "Interrupted while waiting for the LLM");
             }
 
+            logModelResponse(iteration, response);
             messages.add(ChatMessage.assistant(response.content(), response.toolCalls()));
 
             if (response.toolCalls() != null && !response.toolCalls().isEmpty()) {
@@ -97,6 +122,9 @@ public final class AgentLoop {
                     if (call.name() == null || call.name().isBlank()) {
                         consecutiveToolErrors++;
                         Log.error("Model returned a tool call without a name");
+                        logEvent("tool_rejection", "agentic_loop", iteration, null, payload()
+                                .putNull("name")
+                                .put("reason", "Tool call without a name"));
                         messages.add(ChatMessage.toolResult(null, call.id(),
                                 SecretRedactor.redact(rejectedToolResult(
                                         null, "Tool call without a name", registry).toString())));
@@ -120,6 +148,10 @@ public final class AgentLoop {
 
                     Log.agent("Calling tool: " + call.name());
                     Log.agent("        args=" + SecretRedactor.redact(args));
+                    logEvent("tool_call", "agentic_loop", iteration, null, payload()
+                            .put("name", call.name())
+                            .set("arguments", call.arguments() == null
+                                    ? MAPPER.createObjectNode() : call.arguments()));
                     ToolExecution execution = executeTool(call);
                     if (execution.failed()) {
                         consecutiveToolErrors++;
@@ -128,6 +160,11 @@ public final class AgentLoop {
                     } else {
                         consecutiveToolErrors = 0;
                     }
+                    logEvent(execution.failed() ? "tool_rejection" : "tool_result",
+                            "agentic_loop", iteration, null, payload()
+                                    .put("name", call.name())
+                                    .put("success", !execution.failed())
+                                    .set("result", execution.result()));
                     messages.add(ChatMessage.toolResult(call.name(), call.id(),
                             SecretRedactor.redact(execution.result().toString())));
 
@@ -142,13 +179,23 @@ public final class AgentLoop {
             } else {
                 Log.agent("Final review generated");
                 try {
-                    return ReviewParser.parse(response.content());
+                    ReviewResult parsed = ReviewParser.parse(response.content());
+                    logEvent("final_answer", "agentic_loop", iteration, null, payload()
+                            .put("success", true)
+                            .put("findings", parsed.findings() == null ? 0 : parsed.findings().size()));
+                    return parsed;
                 } catch (ParseException e) {
+                    logEvent("final_answer", "agentic_loop", iteration, null, payload()
+                            .put("success", false)
+                            .put("error", e.getMessage()));
                     if (jsonRetriesLeft > 0) {
                         jsonRetriesLeft--;
                         Log.agent("Final answer invalid JSON (" + e.getMessage()
                                 + "). Asking the model to correct it (" + jsonRetriesLeft
                                 + " retries left).");
+                        logEvent("json_retry", "agentic_loop", iteration, null, payload()
+                                .put("error", e.getMessage())
+                                .put("retries_left", jsonRetriesLeft));
                         messages.add(ChatMessage.user(
                                 "Your previous answer was not valid JSON: " + e.getMessage()
                                         + "\nReply with ONLY the corrected JSON object, nothing else."));
@@ -267,6 +314,34 @@ public final class AgentLoop {
     private static String errorText(JsonNode result) {
         JsonNode error = result == null ? null : result.get("error");
         return error == null ? result == null ? "" : result.toString() : error.asText("");
+    }
+
+    private void logEvent(String event, String phase, Integer iteration, Integer chunk, JsonNode payload) {
+        if (runLog != null) {
+            runLog.event(event, phase, iteration, chunk, payload);
+        }
+    }
+
+    private static ObjectNode payload() {
+        return MAPPER.createObjectNode();
+    }
+
+    private void logModelResponse(int iteration, ChatResponse response) {
+        if (runLog == null) {
+            return;
+        }
+        ObjectNode node = payload();
+        node.put("content", response.content() == null ? "" : response.content());
+        ArrayNode calls = node.putArray("tool_calls");
+        if (response.toolCalls() != null) {
+            for (ToolCall call : response.toolCalls()) {
+                ObjectNode entry = calls.addObject();
+                entry.put("name", call.name() == null ? "" : call.name());
+                entry.set("arguments", call.arguments() == null
+                        ? MAPPER.createObjectNode() : call.arguments());
+            }
+        }
+        logEvent("model_response", "agentic_loop", iteration, null, node);
     }
 
     private record ToolExecution(JsonNode result, boolean failed) {

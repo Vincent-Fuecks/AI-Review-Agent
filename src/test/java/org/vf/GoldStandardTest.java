@@ -43,7 +43,7 @@ class GoldStandardTest {
     void goldStandardIsParseableByTheReviewAgent() throws Exception {
         String json = extractJson(Files.readString(GOLD_STANDARD));
         ReviewResult result = ReviewParser.parse(json);
-        assertEquals(12, result.findings().size());
+        assertEquals(13, result.findings().size());
     }
 
     @Test

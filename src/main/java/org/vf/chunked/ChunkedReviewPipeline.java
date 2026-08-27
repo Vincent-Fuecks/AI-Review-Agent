@@ -62,6 +62,13 @@ public final class ChunkedReviewPipeline {
     public static ReviewRun review(Path aggregationFile, Mode mode, Path chunksDir,
                                    int budgetTokens, LlmClient client, Path projectDir)
             throws IOException {
+        return review(aggregationFile, mode, chunksDir, budgetTokens, client, projectDir, null);
+    }
+
+    public static ReviewRun review(Path aggregationFile, Mode mode, Path chunksDir,
+                                   int budgetTokens, LlmClient client, Path projectDir,
+                                   org.vf.util.RunLog runLog)
+            throws IOException {
         JsonNode aggregation = MAPPER.readTree(aggregationFile.toFile());
         List<SourceFile> files = new ArrayList<>();
         for (JsonNode node : aggregation.get("files")) {
@@ -90,7 +97,7 @@ public final class ChunkedReviewPipeline {
                 + plan.skipped().size() + " skipped (budget " + budgetTokens + " tokens, overhead "
                 + overheadTokens + " tokens)");
 
-        List<ChunkResult> results = new ChunkReviewRunner(client).review(plan.chunks(), systemPrompt);
+        List<ChunkResult> results = new ChunkReviewRunner(client, runLog).review(plan.chunks(), systemPrompt);
         for (ChunkResult result : results) {
             ObjectNode chunkJson = MAPPER.createObjectNode();
             chunkJson.put("index", result.index());

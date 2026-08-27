@@ -33,6 +33,7 @@ Line numbers refer to commit `7ae6307`.
 | F10 | LOW | src/main/java/com/store/model/DiscountPolicy.java | 27 | Dead code: unused promotional-cap method and coupon members |
 | F11 | LOW | src/main/java/com/store/model/DiscountPolicy.java | 8 | Magic numbers for discount tiers and caps |
 | F12 | LOW | src/main/java/com/store/model/Customer.java | 6 | Floating-point `double` used for money |
+| F13 | MEDIUM | src/main/java/com/store/Main.java | 36 | Receipt is exported after checkout, when the cart has already been cleared |
 
 ## Detailed findings
 
@@ -256,6 +257,24 @@ Use `BigDecimal` (or integer cents) for all money values and calculations.
 
 ---
 
+### F13 — MEDIUM — Receipt is exported after checkout, when the cart has already been cleared
+
+- **File:** `src/main/java/com/store/Main.java`
+- **Line:** 36
+- **Title:** Receipt is exported after checkout, when the cart has already been cleared
+
+**Description:**
+`Main` calls `cart.checkout()` (line 29) before `cart.exportReceiptToFile(...)`
+(line 36). On a successful checkout `ShoppingCart.checkout()` clears the cart
+(`items.clear()`), so the receipt is exported from an empty cart — no items
+and zero totals.
+
+**Recommendation:**
+Export the receipt before `checkout()`, or snapshot the purchased items/totals
+at checkout time and write the receipt from that snapshot.
+
+---
+
 ## AC13 JSON (machine-readable gold standard)
 
 ```json
@@ -355,6 +374,14 @@ Use `BigDecimal` (or integer cents) for all money values and calculations.
       "title": "Floating-point double used for money",
       "description": "Monetary values (Customer.balance, Product.price, cart totals) use double, causing floating-point rounding errors in currency arithmetic.",
       "recommendation": "Use BigDecimal or integer cents for all money values and calculations."
+    },
+    {
+      "severity": "MEDIUM",
+      "file": "src/main/java/com/store/Main.java",
+      "line": 36,
+      "title": "Receipt is exported after checkout, when the cart has already been cleared",
+      "description": "Main calls cart.checkout() before cart.exportReceiptToFile(); on success checkout clears the cart items, so the receipt is exported from an empty cart with no items and zero totals.",
+      "recommendation": "Export the receipt before checkout(), or snapshot the purchased items/totals at checkout time and write the receipt from that snapshot."
     }
   ]
 }

@@ -3,6 +3,7 @@ package org.vf;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -23,11 +24,19 @@ import org.vf.llm.OllamaClient;
 import org.vf.llm.OpenAiCompatibleClient;
 import org.vf.model.Finding;
 import org.vf.model.ReviewResult;
+import org.vf.tools.GetCalleesTool;
+import org.vf.tools.GetCallersTool;
+import org.vf.tools.GetCommitLogTool;
+import org.vf.tools.GetFileAtTool;
+import org.vf.tools.GetFileDiffTool;
 import org.vf.tools.GetFileTool;
+import org.vf.tools.GetMethodTool;
+import org.vf.tools.GetTestsTool;
 import org.vf.tools.GitDiffTool;
 import org.vf.tools.SearchCodeTool;
 import org.vf.tools.ToolRegistry;
 import org.vf.util.Log;
+import org.vf.util.RunLog;
 
 /**
  * Entry point.
@@ -135,28 +144,44 @@ public final class Main {
         registry.register(new GitDiffTool(repoPath, config.baseBranch()));
         registry.register(new GetFileTool(repoPath));
         registry.register(new SearchCodeTool(repoPath, config.searchMaxHits()));
+        registry.register(new GetFileAtTool(repoPath, config.baseBranch()));
+        registry.register(new GetMethodTool(repoPath));
+        registry.register(new GetTestsTool(repoPath));
+        registry.register(new GetCallersTool(repoPath));
+        registry.register(new GetCalleesTool(repoPath));
+        registry.register(new GetCommitLogTool(repoPath, config.baseBranch()));
+        registry.register(new GetFileDiffTool(repoPath, config.baseBranch()));
 
-        AgentLoop loop = new AgentLoop(client, registry, config.maxAgentIterations(),
-                config.maxJsonRetries(), config.maxRepeatedToolCalls(),
-                config.maxConsecutiveToolErrors());
-        ReviewResult result = loop.run();
+        RunLog runLog = openRunLog(config, "agentic");
+        try {
+            logRunStart(runLog, config, repoPath, null);
 
-        writeResultFile(config, result);
+            AgentLoop loop = new AgentLoop(client, registry, config.maxAgentIterations(),
+                    config.maxJsonRetries(), config.maxRepeatedToolCalls(),
+                    config.maxConsecutiveToolErrors(), runLog);
+            ReviewResult result = loop.run();
 
-        if (Boolean.TRUE.equals(result.incomplete())) {
-            Log.error("Review incomplete: " + result.error());
-        } else if (result.error() != null) {
-            Log.error("Review failed: " + result.error());
+            List<Finding> findings = result.findings() == null ? List.of() : result.findings();
+            logRunEnd(runLog, findings.size(), result.incomplete(), result.error(), "agentic_loop");
+
+            writeResultFile(config, result);
+
+            if (Boolean.TRUE.equals(result.incomplete())) {
+                Log.error("Review incomplete: " + result.error());
+            } else if (result.error() != null) {
+                Log.error("Review failed: " + result.error());
+            }
+
+            Log.info("Findings: " + findings.size());
+            for (Finding finding : findings) {
+                String location = finding.file() + (finding.line() != null ? ":" + finding.line() : "");
+                Log.info("  - [" + finding.severity() + "] " + location + " " + finding.title());
+            }
+
+            return result.error() == null && !Boolean.TRUE.equals(result.incomplete()) ? 0 : 1;
+        } finally {
+            closeRunLog(runLog);
         }
-
-        List<Finding> findings = result.findings() == null ? List.of() : result.findings();
-        Log.info("Findings: " + findings.size());
-        for (Finding finding : findings) {
-            String location = finding.file() + (finding.line() != null ? ":" + finding.line() : "");
-            Log.info("  - [" + finding.severity() + "] " + location + " " + finding.title());
-        }
-
-        return result.error() == null && !Boolean.TRUE.equals(result.incomplete()) ? 0 : 1;
     }
 
     // ------------------------------------------------------------------
@@ -170,26 +195,35 @@ public final class Main {
         Path mergedFile = modeDir.resolve("merged.json");
 
         Log.info("Starting review (complete process) mode=" + mode.id() + " repo=" + repoPath);
+        RunLog runLog = openRunLog(config, "chunked");
         try {
+            logRunStart(runLog, config, repoPath, mode.id());
             ChunkedReviewPipeline.aggregate(repoPath, mode, aggregationFile);
 
             LlmClient client = createClient(config, config.reviewTemperature());
             ChunkedReviewPipeline.ReviewRun reviewRun = ChunkedReviewPipeline.review(
                     aggregationFile, mode, chunksDir, config.reviewContextBudgetTokens(),
-                    client, projectDir);
+                    client, projectDir, runLog);
 
             JsonNode merged = ChunkedReviewPipeline.merge(chunksDir, mode,
                     repoPath.toString(), config.reviewContextBudgetTokens(), mergedFile);
             printMerged(merged);
 
             long errorChunks = reviewRun.results().stream().filter(r -> r.error() != null).count();
-            return errorChunks == 0 && merged.path("chunk_errors").size() == 0 ? 0 : 1;
+            int chunkErrors = merged.path("chunk_errors").size();
+            String error = errorChunks == 0 && chunkErrors == 0
+                    ? null
+                    : "Chunk errors: " + (errorChunks + chunkErrors);
+            logRunEnd(runLog, merged.path("findings").size(), null, error, "merge");
+            return error == null ? 0 : 1;
         } catch (IOException e) {
             Log.error(e.getMessage());
             return 1;
         } catch (IllegalArgumentException e) {
             Log.error(e.getMessage());
             return 2;
+        } finally {
+            closeRunLog(runLog);
         }
     }
 
@@ -244,6 +278,69 @@ public final class Main {
         } catch (IOException e) {
             Log.error("Failed to write result file: " + e.getMessage());
         }
+    }
+
+    private static RunLog openRunLog(Config config, String flow) {
+        try {
+            Path logDir = config.resultsDir().toAbsolutePath().normalize().resolve("logs");
+            return new RunLog(logDir, flow);
+        } catch (IOException e) {
+            Log.warn("Failed to create run log: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private static void closeRunLog(RunLog runLog) {
+        if (runLog != null) {
+            runLog.close();
+        }
+    }
+
+    private static void logRunStart(RunLog runLog, Config config, Path repoPath, String mode) {
+        if (runLog == null) {
+            return;
+        }
+        ObjectNode configNode = MAPPER.createObjectNode();
+        configNode.put("profile", config.profileName());
+        configNode.put("kind", config.kind());
+        configNode.put("base_url", config.baseUrl());
+        configNode.put("model", config.model());
+        if (config.apiKeyEnv() != null) {
+            configNode.put("api_key_env", config.apiKeyEnv());
+        }
+        configNode.put("max_agent_iterations", config.maxAgentIterations());
+        configNode.put("max_json_retries", config.maxJsonRetries());
+        configNode.put("max_repeated_tool_calls", config.maxRepeatedToolCalls());
+        configNode.put("max_consecutive_tool_errors", config.maxConsecutiveToolErrors());
+        configNode.put("search_max_hits", config.searchMaxHits());
+        configNode.put("review_context_budget_tokens", config.reviewContextBudgetTokens());
+        configNode.put("review_temperature", config.reviewTemperature());
+        configNode.put("results_dir", config.resultsDir().toString());
+        configNode.put("base_branch", config.baseBranch());
+
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("repo", repoPath.toString());
+        payload.put("profile", config.profileName());
+        if (mode != null) {
+            payload.put("mode", mode);
+        }
+        payload.set("config", configNode);
+        runLog.event("run_start", mode == null ? "agentic_loop" : null, null, null, payload);
+    }
+
+    private static void logRunEnd(RunLog runLog, int findings, Boolean incomplete, String error, String phase) {
+        if (runLog == null) {
+            return;
+        }
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("findings", findings);
+        if (incomplete != null) {
+            payload.put("incomplete", incomplete);
+        }
+        if (error != null) {
+            payload.put("error", error);
+        }
+        runLog.event("run_end", phase, null, null, payload);
     }
 
     private static boolean isGitRepository(Path repoPath) {

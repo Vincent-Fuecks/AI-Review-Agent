@@ -1,17 +1,20 @@
 # KI-Review-Agent
 
-An agentic code review tool that reviews a local Git repository with a locally
-hosted **Ollama** model (or a company-internal Ollama endpoint). Instead of
-dumping the whole repository into the prompt, the agent gives the model tools
-(`get_git_diff`, `get_file`, `search_code`) and lets the model decide itself
-which context it needs — or, in the context-minimal mode, it pre-aggregates the
-files and reviews them in budgeted chunks with a fresh context per chunk.
+An agentic code review tool that reviews a local Git repository with an LLM —
+a locally hosted **Ollama** model, a company-internal OpenAI-compatible
+endpoint, or **DeepSeek**. Instead of dumping the whole repository into the
+prompt, the agent gives the model tools and lets the model decide itself which
+context it needs — or, in the context-minimal mode, it pre-aggregates the files
+and reviews them in budgeted chunks with a fresh context per chunk.
 
 This keeps the prompt small — which matters when you run a local model with a
 limited context window.
 
 > Requirements: `US/US-001.txt` (agentic review), `US/002.md` (context-minimal
-> chunked review), `US/003.md` (profiles, secrets, file-access security).
+> chunked review), `US/003.md` (profiles, secrets, file-access security),
+> `US/005.md` (feature-branch diff), `US/006.md` (tool-call feedback),
+> `US/007.md` (branch-vs-master test + gold standard), `US/008.md` (NDJSON run
+> log), `US/009.md` (additional review tools).
 > Coding-agent guidelines for this repository: `AGENTS.md`
 
 ---
@@ -21,8 +24,8 @@ limited context window.
 1. [How it works](#how-it-works)
 2. [Prerequisites](#prerequisites)
 3. [Quick start](#quick-start)
-4. [Configuration](#configuration)
-5. [Command line](#command-line)
+4. [Command line & input parameters](#command-line--input-parameters)
+5. [Configuration](#configuration)
 6. [Output](#output)
 7. [Project structure](#project-structure)
 8. [Step-by-step implementation guide](#step-by-step-implementation-guide)
@@ -34,7 +37,7 @@ limited context window.
 
 ## How it works
 
-Two review modes share the same code base:
+Two review flows share the same code base:
 
 **1. Complete chunked review (default, US-002 + US-003)**
 
@@ -55,9 +58,38 @@ no AGENTS.md in the review context.
 java -jar review-agent.jar agentic <repo>
 ```
 
-The model receives tools (`get_git_diff`, `get_file`, `search_code`) and decides
-itself what to fetch. The loop is hardened against model errors (JSON retries,
-repeated-tool-call detection, tool-error aborts).
+The model receives tools and decides itself what to fetch. The loop is
+hardened against model errors (JSON retries, repeated-tool-call detection,
+tool-error aborts, structured run logging).
+
+Tools available to the model in the agentic flow:
+
+| Tool | Returns |
+|------|---------|
+| `get_git_diff` | Branch diff vs. base branch (three-dot + uncommitted changes) and changed files |
+| `get_file` | Current content of a file (path-safe, sensitive-file-safe) |
+| `search_code` | Case-insensitive substring search, capped at `search_max_hits` |
+| `get_file_at` | Content of a file at an older git revision (e.g. `master`) |
+| `get_method` | A single method body from a Java file |
+| `get_tests` | Test files/methods that reference a production class |
+| `get_callers` | Call sites of a method, scoped by its class |
+| `get_callees` | Methods called by a given method |
+| `get_commit_log` | Commits of the branch ahead of the base, with messages |
+| `get_file_diff` | Diff restricted to one file |
+
+**Review process (company chain of thought)** — both flows work through five
+silent stages before returning the final JSON:
+
+1. **SCOPE** — identify the changed files and concrete changed code regions.
+2. **FIND** — look for the defect classes (functional errors, null handling,
+   missing validation, security, error handling, edge cases, concurrency,
+   missing tests).
+3. **VERIFY** — confirm each candidate against the actual code (using tools in
+   the agentic flow) and drop anything without evidence.
+4. **FILTER** — remove pure style/formatting, findings outside the changed
+   files, duplicates, and non-actionable speculation.
+5. **FORMAT** — output **only** the AC13 JSON
+   `{"findings":[{severity,file,line,title,description,recommendation}]}`.
 
 ---
 
@@ -68,14 +100,17 @@ repeated-tool-call detection, tool-error aborts).
 | Java (JDK, with `javac`) | 17 or 21 | Build and run |
 | Gradle | 9.5 (wrapper included) | Build |
 | Git | any recent | Repository access |
-| Ollama | any recent | Local model (for the `local` profile) |
+| Ollama **or** DeepSeek | any recent | Model backend (profiles `local` / `deepseek`) |
 
 > The jar contains Java 17 bytecode, so it runs on both Java 17 and Java 21.
-> To build you need a **full JDK** (with `javac`). On this machine
-> `/usr/lib/jvm/java-17-openjdk-amd64` is JRE-only — use:
+> Both have been verified: JDK 17 (Temurin) and JDK 21 (Temurin 21.0.12 LTS)
+> build the project and run the review flows. To build you need a **full JDK**
+> (with `javac`). On this machine `/usr/lib/jvm/java-17-openjdk-amd64` is
+> JRE-only — use:
 >
 > ```bash
-> export JAVA_HOME=/home/vincent/.jdks/jbr-17.0.12
+> export JAVA_HOME=/home/vincent/.jdks/jbr-17.0.12   # JDK 17
+> # or: export JAVA_HOME=/tmp/jdk-21.0.12.1+1       # JDK 21 (Temurin)
 > ```
 
 ### Install Ollama and pull a model
@@ -112,7 +147,8 @@ java -jar build/libs/review-agent.jar --mode java /path/to/repository
 ```
 
 The result is written to `results/java/merged.json` (chunked mode) or
-`results/review-<timestamp>.json` (agentic mode).
+`results/review-<timestamp>.json` (agentic mode); every run also writes a
+structured NDJSON log to `results/logs/`.
 
 Example console output:
 
@@ -125,6 +161,71 @@ Example console output:
 [INFO] Merge: 9 findings -> results/java/merged.json
 [INFO] Findings: 9
 [INFO]   - [HIGH] src/main/java/com/store/model/ShoppingCart.java:56 Discounts can create ...
+```
+
+---
+
+## Command line & input parameters
+
+The program has two flows, selected by the first argument, plus options and a
+positional repository path.
+
+### Usage
+
+```bash
+# Complete chunked review process (default flow)
+java -jar build/libs/review-agent.jar [--profile NAME] [--mode java|webtests] <repo>
+
+# Agentic diff review
+java -jar build/libs/review-agent.jar agentic [--profile NAME] <repo>
+```
+
+### CLI arguments
+
+| Argument | Required | Meaning |
+|----------|----------|---------|
+| `agentic` | no | Must be the **first** argument. Runs the agentic diff review (US-001) instead of the complete chunked process. |
+| `--profile NAME` | no | Selects the profile from `review-agent.toml` (e.g. `local`, `company`, `deepseek`). CLI wins over the `REVIEW_PROFILE` environment variable. Default: `local`. |
+| `--mode java\|webtests` | no | Chunked flow only. `java` = review all `*.java` files; `webtests` = review all `*WebTest.java` files. Default: `java`. |
+| `<repo>` | yes | Path to the local Git repository to review (positional). Must be a directory and a Git repository. |
+
+### Environment variables
+
+| Variable | Purpose |
+|----------|---------|
+| `REVIEW_PROFILE` | Default profile when `--profile` is not given (`local` if unset). |
+| `DEEPSEEK_API_KEY` | API key for the `deepseek` profile (read only from the environment or a gitignored `.env`). |
+| `COMPANY_OLLAMA_API_KEY` | API key for the `company` profile. |
+
+The program also reads a local gitignored `.env` file from the working
+directory; real OS environment variables always win.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Review completed successfully |
+| `1` | Review failed or is incomplete (model errors, chunk errors, iteration limit) |
+| `2` | Usage, configuration or repository error (bad arguments, missing config, unknown profile, missing API key, path is not a Git repository) |
+
+### Examples
+
+```bash
+# Chunked review of all Java files with the local Ollama model
+java -jar build/libs/review-agent.jar /path/to/repo
+
+# Chunked review of all *WebTest.java files
+java -jar build/libs/review-agent.jar --mode webtests /path/to/repo
+
+# Agentic diff review of the current feature branch (three-dot diff vs base)
+java -jar build/libs/review-agent.jar agentic /path/to/repo
+
+# Use the DeepSeek model (faster than the local Ollama model)
+export DEEPSEEK_API_KEY=sk-...          # or put it in the gitignored .env
+java -jar build/libs/review-agent.jar --profile deepseek agentic /path/to/repo
+
+# Use the company-internal OpenAI-compatible endpoint
+java -jar build/libs/review-agent.jar --profile company --mode java /path/to/repo
 ```
 
 ---
@@ -145,6 +246,7 @@ search_max_hits = 20
 review_context_budget_tokens = 8000
 review_temperature = 0.8
 results_dir = "results"
+base_branch = "master"
 
 # Local Ollama (native /api/chat)
 [[profiles]]
@@ -153,13 +255,21 @@ kind = "ollama"
 base_url = "http://localhost:11434"
 model = "qwen3:1.7b-q4_K_M"
 
-# Company-internal Ollama (OpenAI-compatible /v1/chat/completions)
+# Company-internal endpoint (OpenAI-compatible /v1/chat/completions)
 [[profiles]]
 name = "company"
 kind = "openai"
 base_url = "https://ollama.company.internal"
 model = "company-review-model"
 api_key_env = "COMPANY_OLLAMA_API_KEY"
+
+# DeepSeek (OpenAI-compatible /v1/chat/completions)
+[[profiles]]
+name = "deepseek"
+kind = "openai"
+base_url = "https://api.deepseek.com"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
 ```
 
 | Setting | Default | Description |
@@ -172,17 +282,87 @@ api_key_env = "COMPANY_OLLAMA_API_KEY"
 | `review_context_budget_tokens` | `8000` | Token budget per chunk (chars ÷ 4) |
 | `review_temperature` | `0.8` | Chunk review temperature |
 | `results_dir` | `results` | Result directory |
-| `[[profiles]]` | `local` | `name`, `kind` (`ollama`/`openai`), `base_url`, `model`, `api_key_env` |
+| `base_branch` | `master` | Base branch for the feature-branch diff (US-005) |
+| `[[profiles]]` | `local` (default) | Profiles `local`/`company`/`deepseek` — `name`, `kind` (`ollama`/`openai`), `base_url`, `model`, `api_key_env` |
+
+### Recommended settings for small local models
+
+Small models (e.g. 1.7B–8B) need lower temperature for reliable JSON, smaller
+chunks, and tighter loop limits. Recommended `review-agent.toml` for a small
+Ollama model:
+
+```toml
+# Small-model tuning
+max_agent_iterations = 6
+max_json_retries = 3
+max_repeated_tool_calls = 2
+max_consecutive_tool_errors = 2
+search_max_hits = 10
+review_context_budget_tokens = 4000
+review_temperature = 0.2
+
+[[profiles]]
+name = "local"
+kind = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen3:1.7b-q4_K_M"   # or qwen2.5-coder:1.5b / qwen3:8b
+```
+
+| Parameter | Default | Small model | Why |
+|-----------|---------|-------------|-----|
+| `review_temperature` | `0.8` | `0.2` | Chunked flow only (the agentic flow is fixed at `0.0`). Lower temperature makes small models produce valid JSON far more reliably. |
+| `review_context_budget_tokens` | `8000` | `4000` | Small context windows: smaller chunks reduce "lost in the middle" errors and out-of-window failures. |
+| `max_agent_iterations` | `10` | `6` | Small models wander more; stop earlier instead of spending time on loops. |
+| `max_json_retries` | `2` | `3` | Give a small model more chances to repair malformed JSON. |
+| `max_repeated_tool_calls` | `3` | `2` | Small models repeat identical tool calls more often — abort sooner. |
+| `max_consecutive_tool_errors` | `3` | `2` | Fail fast on tool misuse instead of burning iterations. |
+| `search_max_hits` | `20` | `10` | Less search context per call keeps the context window free. |
+
+> For larger cloud models (e.g. DeepSeek) the defaults are fine; only
+> `review_temperature = 0.2`–`0.4` is also worth setting if you see malformed
+> JSON in the chunked flow.
+
+### Which mode should I use — agentic or chunked?
+
+| Situation | Recommended mode |
+|-----------|------------------|
+| Small local model (≤ 8B, e.g. `qwen3:1.7b`, `qwen2.5-coder:1.5b`) | **Chunked** (the default, no `agentic`) |
+| Larger/cloud model with good tool use (DeepSeek, `qwen3:8b`+) | **Agentic** for diff-focused reviews; chunked for full-file reviews |
+| You specifically want a diff-only review where the model explores on its own | **Agentic** — the model must support tools |
+
+Reasons to prefer the **chunked** flow with small models:
+
+- Fresh context per chunk, no tool definitions, one simple task per call —
+  far fewer ways to fail.
+- Small models use tools unreliably (wrong names, invented arguments,
+  repeated calls, long loops). The agentic loop's safety limits catch these,
+  but the review often ends incomplete or very slow.
+- The agentic context grows with every tool result; a long loop can overflow
+  a small context window. Chunked keeps each context strictly bounded.
+
+Reasons to prefer the **agentic** flow:
+
+- The model is strong enough to use tools sensibly (DeepSeek-class models).
+- You want the review focused on the **branch diff** and the model should
+  decide itself which files, methods or tests to inspect.
+
+Check whether an Ollama model supports tools before using agentic mode:
+
+```bash
+curl http://localhost:11434/api/tags
+# look for "capabilities": [..., "tools", ...]
+```
 
 ### Secrets
 
 - API keys are read **only** from the environment, via the variable named in
-  `api_key_env` (e.g. `COMPANY_OLLAMA_API_KEY`).
+  `api_key_env` (e.g. `DEEPSEEK_API_KEY`).
 - A local, git-ignored `.env` file is loaded additionally; real OS environment
   variables win.
 
 ```bash
 # .env (git-ignored — never commit this file)
+DEEPSEEK_API_KEY=sk-...
 COMPANY_OLLAMA_API_KEY=sk-...
 ```
 
@@ -190,20 +370,6 @@ COMPANY_OLLAMA_API_KEY=sk-...
   repository.
 - Profile selection: `--profile <name>` (CLI) or `REVIEW_PROFILE` (env);
   default is `local`.
-
----
-
-## Command line
-
-```bash
-# Complete chunked review process (default)
-java -jar build/libs/review-agent.jar [--profile NAME] [--mode java|webtests] <repo>
-
-# Agentic diff review (US-001)
-java -jar build/libs/review-agent.jar agentic [--profile NAME] <repo>
-```
-
-Exit codes: `0` success · `1` review failed/incomplete · `2` usage/config/repo error.
 
 ---
 
@@ -244,6 +410,21 @@ Exit codes: `0` success · `1` review failed/incomplete · `2` usage/config/repo
 **Agentic mode** writes `results/review-<timestamp>.json` with the same
 `{"findings": [...]}` shape.
 
+**Run log (US-008)** — every run additionally writes a new, unique structured
+NDJSON log to `results/logs/run-<yyyyMMdd-HHmmss>[-<n>].ndjson`. One JSON
+object per line with the fields `timestamp`, `run_id`, `flow`, `event`,
+`phase`, `iteration`/`chunk` and a redacted `payload`.
+
+Event types: `run_start` (includes the resolved, non-secret config snapshot),
+`context_reset`, `llm_request`, `model_response`, `tool_call`, `tool_result`,
+`tool_rejection`, `json_retry`, `final_answer`, `run_end`.
+
+```bash
+# Inspect the events of the latest run
+jq -r '[.timestamp,.event,.phase,((.iteration // .chunk) // "-")] | @tsv' \
+    $(ls -t results/logs/*.ndjson | head -1)
+```
+
 ---
 
 ## Project structure
@@ -251,7 +432,7 @@ Exit codes: `0` success · `1` review failed/incomplete · `2` usage/config/repo
 ```
 src/main/java/org/vf/
 ├── Main.java                     # CLI entry (complete process + agentic)
-├── agent/AgentLoop.java          # hardened agentic loop
+├── agent/AgentLoop.java          # hardened agentic loop (US-001/US-006)
 ├── chunked/                      # US-002 pipeline
 │   ├── Mode.java                 # JAVA / WEBTESTS
 │   ├── Aggregator.java           # collects matching files
@@ -265,13 +446,22 @@ src/main/java/org/vf/
 │   ├── LlmClient.java            # LLM abstraction
 │   ├── ChatMessage/ChatResponse/ToolCall.java
 │   ├── OllamaClient.java         # native /api/chat (kind = ollama)
-│   └── OpenAiCompatibleClient.java # /v1/chat/completions (kind = openai)
+│   └── OpenAiCompatibleClient.java # /v1/chat/completions (kind = openai, incl. DeepSeek)
 ├── tools/
 │   ├── Tool.java, ToolRegistry.java
-│   ├── GitDiffTool.java          # get_git_diff
+│   ├── GitDiffTool.java          # get_git_diff (feature-branch diff, US-005)
 │   ├── GetFileTool.java          # get_file (path-safe, sensitive-file-safe)
 │   ├── SearchCodeTool.java       # search_code (case-insensitive substring)
-│   └── SensitiveFileFilter.java  # blocks .env, *.pem, *.key, *.p12, ...
+│   ├── GetFileAtTool.java        # get_file_at (old file version, revision-validated)
+│   ├── GetMethodTool.java        # get_method (single method)
+│   ├── GetTestsTool.java         # get_tests (test discovery)
+│   ├── GetCallersTool.java       # get_callers (class-scoped call sites)
+│   ├── GetCalleesTool.java       # get_callees (called methods)
+│   ├── GetCommitLogTool.java     # get_commit_log (branch commits)
+│   ├── GetFileDiffTool.java      # get_file_diff (per-file diff)
+│   ├── SensitiveFileFilter.java  # blocks .env, *.pem, *.key, *.p12, ...
+│   ├── GitRunner/GitRevisions/ToolPaths/JavaSource.java  # shared helpers (US-009)
+│   └── Tools.java                # output size caps
 ├── prompt/Prompt.java            # English system prompt + JSON contract
 ├── parser/ReviewParser.java      # JSON extraction + validation
 ├── model/                        # Finding, ReviewResult, Severity
@@ -282,7 +472,8 @@ src/main/java/org/vf/
 │   └── Config.java               # resolved configuration
 └── util/
     ├── Log.java                  # [INFO]/[AGENT]/[WARN]/[ERROR]
-    └── SecretRedactor.java       # masks sk-… keys / Bearer tokens
+    ├── SecretRedactor.java       # masks sk-… keys / Bearer tokens
+    └── RunLog.java               # structured NDJSON run log (US-008)
 ```
 
 ---
@@ -349,21 +540,22 @@ tasks.jar {
   format, `tool_name` on tool results. Used for `kind = "ollama"`.
 - `OpenAiCompatibleClient` — `POST {base_url}/v1/chat/completions` with
   `Authorization: Bearer <key>` (only when a key is configured). Used for
-  `kind = "openai"` (company endpoint).
+  `kind = "openai"` (company endpoint and DeepSeek).
 
 ### Step 4 — Tools and security
 
 - `Tool` interface: `name()`, `description()`, `parametersSchema()`, `execute()`.
 - `ToolRegistry` — the loop only knows the registry, never individual tools.
-- `GetFileTool` — repo-relative only; rejects absolute paths, `..` traversal,
-  symlink escapes, directories, and sensitive files (`.env`, `*.pem`, `*.key`,
-  `*.p12`, `review-agent.toml`, …).
-- `SearchCodeTool` — case-insensitive substring search, skips `.git`/build dirs,
-  binary files and sensitive files, capped at `search_max_hits`.
+- `GetFileTool`/US-009 file tools — repo-relative only; reject absolute paths,
+  `..` traversal, symlink escapes, directories, and sensitive files.
+- Git revisions supplied by the model are validated with
+  `git rev-parse --verify --end-of-options <rev>^{commit}` before use, so a
+  revision can never be interpreted as a Git option.
 - `SecretRedactor` — masks `sk-…` keys and Bearer tokens before anything is
   logged or sent to the model.
 - `AgentLoop` logs `[SECURITY] …` whenever the model calls an unknown tool or a
-  tool call is rejected.
+  tool call is rejected; rejected calls get feedback with the list of allowed
+  tools (US-006).
 
 ### Step 5 — Review parser
 
@@ -375,8 +567,8 @@ repairs trailing commas, validates every field against the Java model, accepts
 
 Single loop with hardening: system prompt + tools → LLM → execute tool calls →
 feed results back → repeat until final JSON or limits. Includes JSON correction
-retries, repeated-tool-call detection, consecutive tool-error aborts, and
-transient IO retries.
+retries, repeated-tool-call detection, consecutive tool-error aborts, transient
+IO retries, and structured run-log events (US-008).
 
 ### Step 7 — Chunked pipeline (US-002)
 
@@ -399,17 +591,21 @@ merge); `agentic` runs the US-001 diff review.
 
 ## Testing
 
-90 JUnit 5 tests, `0` failures. Coverage highlights:
+132 JUnit 5 tests, `0` failures. Coverage highlights:
 
 | Area | Tests |
 |------|-------|
-| `ConfigLoader` | profile loading, defaults, CLI/env selection, missing key, unknown profile, invalid kind, literal `api_key` ignored |
+| `ConfigLoader` | profile loading (incl. `deepseek`), defaults, CLI/env selection, missing key, unknown profile, invalid kind, literal `api_key` ignored |
 | `EnvLoader` | `.env` parsing, OS wins, quotes, comments |
 | `OllamaClient` / `OpenAiCompatibleClient` | mock HTTP server: request format, tool calls, auth header, error statuses |
-| `AgentLoop` | tool execution, JSON retries, repeated-call abort, tool-error abort, IO retry |
+| `AgentLoop` | tool execution, JSON retries, repeated-call abort, tool-error abort, IO retry, rejection feedback, run-log events |
 | `GetFileTool` / `SearchCodeTool` | traversal, symlink, sensitive files, max hits, binary skip |
+| `GitDiffTool` / `GitDiffToolFeatureBranchTest` | feature-branch three-dot diff, working-tree inclusion, fallback, metadata, error cases |
+| US-009 tools | `get_file_at` revision validation/option injection, `get_method` extraction, `get_tests`, `get_callers`/`get_callees`, `get_commit_log`, `get_file_diff` |
 | `ReviewParser` | fences, multiple objects, trailing commas, severity validation, `line` as string |
 | `Chunker` / `Aggregator` / `Merger` / pipeline | budget, oversized skip, dedup/sort, empty mode |
+| `RunLog` | NDJSON events, common fields, redaction, new file per run |
+| `GoldStandardTest` | US-007 gold standard parses and matches the KI-Review test repository |
 
 Run them:
 
@@ -418,7 +614,8 @@ Run them:
 ```
 
 > End-to-end reviews with the local dummy model are slow and unreliable — for
-> verification it is enough to check that the model endpoint is reachable.
+> verification it is enough to check that the model endpoint is reachable, or
+> run a real review with the `deepseek` profile.
 
 ---
 
@@ -438,7 +635,7 @@ model = "<company-approved-model>"
 
 ### 2. Company profile (with API key)
 
-For the company-internal endpoint (OpenAI-compatible `/v1/chat/completions`):
+For a company-internal OpenAI-compatible `/v1/chat/completions` endpoint:
 
 ```toml
 [[profiles]]
@@ -449,29 +646,43 @@ model = "company-review-model"
 api_key_env = "COMPANY_OLLAMA_API_KEY"
 ```
 
+### 3. DeepSeek profile (fast cloud model)
+
+DeepSeek uses the OpenAI-compatible client:
+
+```toml
+[[profiles]]
+name = "deepseek"
+kind = "openai"
+base_url = "https://api.deepseek.com"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+```
+
 Set the key only in the environment or in the gitignored `.env`:
 
 ```bash
-export COMPANY_OLLAMA_API_KEY=sk-...
-# or: echo "COMPANY_OLLAMA_API_KEY=sk-..." >> .env   (never commit)
+export DEEPSEEK_API_KEY=sk-...
+# or: echo "DEEPSEEK_API_KEY=sk-..." >> .env   (never commit)
 ```
 
 Run:
 
 ```bash
-java -jar build/libs/review-agent.jar --profile company --mode java /path/to/repo
+java -jar build/libs/review-agent.jar --profile deepseek agentic /path/to/repo
 ```
 
-### 3. Data protection
+### 4. Data protection
 
 - All code stays on the machines you point the agent at; the agent only talks
   to the configured `base_url`.
 - API keys never appear in `review-agent.toml`, logs, tool results, or the
   repository.
 - Sensitive files (`.env`, `*.pem`, `*.key`, `*.p12`, the agent's own config)
-  are blocked from `get_file`/`search_code`; secret-looking values are redacted
-  before they reach the model.
-- Unknown tools and rejected tool calls are logged as `[SECURITY]` events.
+  are blocked from all file-reading tools — including historical revisions;
+  secret-looking values are redacted before they reach the model.
+- Unknown tools and rejected tool calls are logged as `[SECURITY]` events and
+  also recorded in the NDJSON run log.
 
 ---
 
@@ -479,7 +690,7 @@ java -jar build/libs/review-agent.jar --profile company --mode java /path/to/rep
 
 - GitHub/GitLab integration, automatic PR comments
 - Vector database / embeddings / RAG
-- AST-based analysis, call graphs
+- Full AST-based analysis or a call-graph database (US-009 uses line-based heuristics)
 - Multi-agent systems, MCP, LangGraph/Spring AI
 - Secret managers (Vault etc.) — environment variables suffice for V0
 - Fine-tuning, persistent agent memory, Web UI, automatic code changes

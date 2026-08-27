@@ -6,11 +6,15 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import org.vf.llm.ChatMessage;
 import org.vf.llm.ChatResponse;
@@ -19,6 +23,7 @@ import org.vf.llm.ToolCall;
 import org.vf.model.ReviewResult;
 import org.vf.tools.Tool;
 import org.vf.tools.ToolRegistry;
+import org.vf.util.RunLog;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -258,6 +263,58 @@ class AgentLoopTest {
         assertTrue(feedback.contains("Tool call without a name"));
         assertTrue(feedback.contains("allowed_tools"));
         assertFalse(feedback.contains("rejected_tool"));
+    }
+
+    @Test
+    void emitsStructuredRunLogEvents(@TempDir Path tmp) throws Exception {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(dummyTool("get_git_diff"));
+
+        ScriptedClient client = new ScriptedClient(List.of(
+                new ChatResponse("", List.of(new ToolCall("unknown_tool", MAPPER.createObjectNode())), "tool_calls"),
+                new ChatResponse("", List.of(new ToolCall("get_git_diff", MAPPER.createObjectNode())), "tool_calls"),
+                new ChatResponse("not json", List.of(), "stop"),
+                new ChatResponse(EMPTY_FINDINGS, List.of(), "stop")));
+
+        RunLog runLog = new RunLog(tmp, "agentic");
+        try {
+            ReviewResult result = new AgentLoop(client, registry, 10, runLog).run();
+            assertNull(result.error());
+        } finally {
+            runLog.close();
+        }
+
+        List<JsonNode> events = readEvents(tmp);
+        List<String> types = events.stream().map(n -> n.get("event").asText()).toList();
+
+        assertTrue(types.contains("context_reset"));
+        assertTrue(types.contains("llm_request"));
+        assertTrue(types.contains("model_response"));
+        assertTrue(types.contains("tool_call"));
+        assertTrue(types.contains("tool_rejection"));
+        assertTrue(types.contains("tool_result"));
+        assertTrue(types.contains("json_retry"));
+        assertTrue(types.contains("final_answer"));
+
+        assertEquals("run_start",
+                eventsOfType(events, "context_reset").get(0).get("payload").get("reason").asText());
+    }
+
+    private static List<JsonNode> eventsOfType(List<JsonNode> events, String type) {
+        return events.stream()
+                .filter(node -> type.equals(node.get("event").asText()))
+                .toList();
+    }
+
+    private static List<JsonNode> readEvents(Path dir) throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            Path file = files.findFirst().orElseThrow();
+            List<JsonNode> events = new ArrayList<>();
+            for (String line : Files.readAllLines(file)) {
+                events.add(MAPPER.readTree(line));
+            }
+            return events;
+        }
     }
 
     @Test

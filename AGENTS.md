@@ -8,7 +8,10 @@ calling tools instead of receiving the whole repository as prompt context.
 - User Stories: `US/US-001.txt` (agentic diff review), `US/002.md` (context-minimal
   chunked review), `US/003.md` (profiles, secrets, file-access security),
   `US/005.md` (feature-branch diff), `US/006.md` (tool-call feedback),
-  `US/007.md` (dummy-project branch-vs-master test)
+  `US/007.md` (dummy-project branch-vs-master test), `US/008.md` (structured
+  NDJSON model-interaction logging), `US/009.md` (additional review tools:
+  get_file_at, get_method, get_tests, get_callers/get_callees, get_commit_log,
+  get_file_diff)
 - Language: Java 17 bytecode (builds with JDK 17 or 21, no Spring Boot)
 - Build: Gradle 9.5 wrapper (`build.gradle.kts`)
 - Dependencies: Jackson 2.18.3 (JSON), tomlj 1.1.1 (TOML config), JDK
@@ -88,10 +91,15 @@ Package `org.vf`:
     `..` traversal, symlink escapes, and sensitive files (AC07/US-003).
   - `SearchCodeTool` — case-insensitive substring search over text files, skips
     `.git`/build dirs/binary files/sensitive files, capped at `search_max_hits`.
+  - US-009 tools — `GetFileAtTool` (old file versions, revision-validated),
+    `GetMethodTool`/`GetCalleesTool` (string/comment-aware method extraction),
+    `GetTestsTool` (test discovery), `GetCallersTool` (class-scoped call sites),
+    `GetCommitLogTool` (branch commits), `GetFileDiffTool` (per-file diff).
   - `SensitiveFileFilter` — blocks `.env`, `*.pem`, `*.key`, `*.p12`,
     `review-agent.toml` etc.
 - **`prompt/Prompt`** — English system prompt with tool usage, the "only the
-  listed tools are allowed" note (US-006) and the JSON output contract (AC12/AC15).
+  listed tools are allowed" note (US-006), the chain-of-thought review stages
+  (SCOPE → FIND → VERIFY → FILTER → FORMAT) and the JSON output contract (AC12/AC15).
 - **`parser/ReviewParser`** — extracts the JSON object from the model output and
   validates it against the Java model; never trusts the model blindly (AC13/AC14).
   Repairs trailing commas, accepts `line` as numeric string, finds JSON in
@@ -100,8 +108,10 @@ Package `org.vf`:
 - **`config/`** — `Config` (resolved settings), `ConfigLoader` (reads
   `review-agent.toml`), `EnvLoader` (OS env + gitignored `.env`), `Profile`.
   API keys only via `api_key_env` — never from the file.
-- **`util/`** — `Log` (`[INFO]`/`[AGENT]`/`[WARN]`/`[ERROR]`, no secrets) and
-  `SecretRedactor` (masks `sk-…` keys and Bearer tokens).
+- **`util/`** — `Log` (`[INFO]`/`[AGENT]`/`[WARN]`/`[ERROR]`, no secrets),
+  `SecretRedactor` (masks `sk-…` keys and Bearer tokens), and `RunLog`
+  (structured NDJSON run log with `context_reset`, model/tool events and the
+  saved config snapshot, US-008).
 
 Data flow: repo path → validation → config → LLM client → AgentLoop
 (system prompt + tools) → model tool calls → tool results returned to model →
@@ -165,7 +175,7 @@ skills — the whole task is part of the initial prompt.
 - `GoldStandardTest` verifies `US/007-gold-standard.md`: it must parse with
   `ReviewParser` and be consistent with the committed code on `test-branch` of
   the KI-Review repository (skipped when that repository is unavailable).
-- Run `./gradlew test` before finalizing any change (currently 105 tests).
+- Run `./gradlew test` before finalizing any change (currently 132 tests).
 - Do not run end-to-end reviews with the local dummy model in tests — it is slow
   and unreliable. Checking that Ollama is reachable (`/api/tags`) is enough.
 
